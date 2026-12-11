@@ -82,7 +82,7 @@ fn said_by(at: &Where, package: &Path, then: &str) -> Result<String, Verdict> {
         .map_err(|why| Verdict::Unavailable(format!("could not ask Excel: {why}")))
 }
 
-/// [`protection`] on Windows: the same script as [`opened_by`]'s, the control
+/// [`protection`](crate::protection) on Windows: the same script as [`opened_by`]'s, the control
 /// first, and once the package has opened the ranges asked about through
 /// COM, one line each after the verdict's. A range COM will not answer for
 /// says so on its line, which [`protections`] then refuses by the cell's name.

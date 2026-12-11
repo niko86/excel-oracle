@@ -161,12 +161,7 @@ pub fn opened_by(at: &Where, package: &Path) -> Verdict {
 /// A package Excel will not open clean has no answer to give, and comes back
 /// as the verdict it got instead.
 pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Verdict> {
-    protection_by(&Where::installed(), package, cells)
-}
-
-/// [`protection`], told where Excel is.
-fn protection_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Verdict> {
-    backend::protection_by(at, package, cells)
+    backend::protection_by(&Where::installed(), package, cells)
 }
 
 /// The backend of a platform that has none, and the suites say so rather
@@ -335,8 +330,9 @@ fn tracing() -> bool {
 /// The package the Windows backend opens first, to prove that Excel and the
 /// session are working before it reads anything into the subject failing.
 ///
-/// One sheet, holding the word `hello` in `A1`, saved by Excel for Mac with
-/// its document properties emptied. It came from xlsplice's fixtures, where
+/// One sheet holding a number, a shared string, a date and a boolean across
+/// its first row and two more numbers below, saved by Excel for Mac with its
+/// document properties emptied. It came from xlsplice's fixtures, where
 /// that suite asserts it opens clean, and the ignored case in this crate's
 /// own tests asks the same of it.
 pub const CONTROL: &[u8] = include_bytes!("../control/control.xlsx");

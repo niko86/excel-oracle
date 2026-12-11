@@ -33,8 +33,8 @@ use std::process::Command;
 use crate::{Protection, Verdict, Where, answered_clean, protections, read, tracing};
 
 /// How long to wait for Excel to open the package. Generous, because a cold
-/// Excel takes some twenty seconds to draw its first window on this machine
-/// and a laden one takes longer.
+/// Excel took some twenty seconds to draw its first window on the Mac this
+/// was proved on, and a laden one takes longer.
 const WAIT: u32 = 90;
 
 /// How long to leave between an Excel going and the next one being asked for.
@@ -77,9 +77,10 @@ fn open_then<T>(
     outcome
 }
 
-/// [`protection`], on the Mac: the workbook opened as [`opened`] opens it,
-/// and the ranges asked about over an Apple Event while it is open. Asking
-/// is all an Apple Event is used for here, as everywhere in this file.
+/// [`protection`](crate::protection), on the Mac: the workbook opened as
+/// [`opened`](crate::opened) opens it, and the ranges asked about over an
+/// Apple Event while it is open. Asking is all an Apple Event is used for
+/// here, as everywhere in this file.
 pub(crate) fn protection_by(
     at: &Where,
     package: &Path,
@@ -311,8 +312,8 @@ fn watcher(name: &str) -> String {
     // Excel will not show a square bracket in a window title, because a
     // bracket is how a reference names a workbook: `X [v1].xlsm` is titled
     // `X (v1)`. So the name watched for is the one Excel will show rather than
-    // the one on disk. Every corpus template is versioned this way, which is
-    // how this was found: Excel opened the package, drew its window, and the
+    // the one on disk. Templates are often versioned this way, which is how
+    // this was found: Excel opened the package, drew its window, and the
     // watcher looked straight past it for ninety seconds.
     let stem = stem.replace('[', "(").replace(']', ")");
     format!(
