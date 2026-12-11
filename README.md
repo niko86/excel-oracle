@@ -42,7 +42,16 @@ cases run only when someone asks for them, one at a time:
 EXCEL_ORACLE=require cargo test -- --ignored --test-threads=1
 ```
 
-## The two variables
+## Asking which code ran
+
+`ran(package, function)` opens the package, presses *Enable Macros*, runs the
+function, and answers `Ran::Returned(value)` or `Ran::Failed(what Excel
+showed)`. A package Excel will not open clean answers its `Verdict`, and the
+function is not run. `asked_ran` puts it under the same skip-or-require policy
+as `asked`. It is built for the Mac. On Windows it answers unavailable for
+now. `docs/adr/0002-ran-asks-through-a-cell.md` says how it asks and why.
+
+## The variables
 
 - **`EXCEL_ORACLE=require`.** On a machine with no Excel, or on a platform with no
   backend, a case skips and prints why. Setting this turns the skip into a
@@ -52,6 +61,14 @@ EXCEL_ORACLE=require cargo test -- --ignored --test-threads=1
   test process, so `require` would be off and the skips would look like verdicts.
 - **`EXCEL_ORACLE_TRACE`.** Set to anything, it prints what Excel was seen to
   do. Start here when a case times out.
+- **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
+  names a directory of packages saved by hand:
+  - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;
+  - `raises.xlsm`, whose `Probe` raises an error;
+  - `needs-repair.xlsm`, the first with its worksheet's elements out of order.
+
+  Excel writes its user's name into what it saves, so keep the directory
+  outside every repository. Unset, those cases skip.
 
 The Mac backend reads the screen, so the terminal that starts the tests needs
 Accessibility permission (System Settings, Privacy & Security,
@@ -62,8 +79,9 @@ Accessibility). Without it every case skips and names the permission.
 `cargo test` runs everything that needs no Excel: the reading of what a backend
 printed, and the skip and require policy. CI runs only that, as one Linux job.
 `cargo test -- --ignored` also asks Excel whether the control package opens
-clean. The Windows backend opens that package first, to prove that Excel and
-the session are working.
+clean. The Windows backend opens the control first, to prove that Excel and
+the session are working. With `EXCEL_ORACLE_PACKAGES` set, it also asks `ran`
+about each package there, and whether a package with macros opens clean.
 
 ## Licence
 

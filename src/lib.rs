@@ -83,6 +83,20 @@ pub struct Protection {
     pub hidden: bool,
 }
 
+/// What Excel said when asked to run a function, once it held the package
+/// open clean with its macros enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    /// The function ran and returned this, as text.
+    Returned(String),
+    /// The function did not run to a value, and this is what Excel showed
+    /// instead: on the Mac, the cell's error value, such as `#VALUE!` for an
+    /// error raised inside the function or `#NAME?` for one Excel cannot find
+    /// or was not allowed to run. A finding about the package, not a fault in
+    /// the oracle.
+    Failed(String),
+}
+
 /// Where Excel is, as a platform names it.
 ///
 /// Not the same kind of thing on the two. A Mac has one Excel and it is an
@@ -164,11 +178,56 @@ pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Ver
     backend::protection_by(&Where::installed(), package, cells)
 }
 
+/// Ask Excel to open `package`, enable its macros, run `function`, and say
+/// what came of it.
+///
+/// A package Excel will not open clean is not run, and comes back as the
+/// verdict it got instead. `function` must be a plain VBA name (letters,
+/// digits and underscores, starting with a letter), because it is written
+/// into a formula: anything else is no answer, and says so.
+///
+/// How the function is run is the backend's business; on the Mac it is
+/// written into a cell as `=function()`, which ADR-0002 explains.
+pub fn ran(package: &Path, function: &str) -> Result<Ran, Verdict> {
+    if !callable(function) {
+        return Err(Verdict::Unavailable(format!(
+            "'{function}' is not a function name the oracle can call"
+        )));
+    }
+    backend::ran_by(&Where::installed(), package, function)
+}
+
+/// Whether `function` is a name that can go into a formula as it stands: a
+/// letter, then letters, digits and underscores. Nothing else is let near
+/// the script that asks Excel.
+fn callable(function: &str) -> bool {
+    let mut chars = function.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// What a backend printed about running a function: `returned`, a space and
+/// the value, or `failed`, a space and what Excel showed instead. The value
+/// may be empty, and may itself contain spaces or look like an error value:
+/// the word before it decides, not its text.
+fn ran_from(said: &str) -> Result<Ran, String> {
+    let (word, rest) = said.split_once(' ').unwrap_or((said, ""));
+    match word {
+        "returned" => Ok(Ran::Returned(rest.to_owned())),
+        "failed" => Ok(Ran::Failed(rest.to_owned())),
+        _ => Err(format!(
+            "the oracle script said something unexpected about the run: {said}"
+        )),
+    }
+}
+
 /// The backend of a platform that has none, and the suites say so rather
 /// than answering.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod none {
-    use super::{Protection, Verdict, Where};
+    use super::{Protection, Ran, Verdict, Where};
     use std::path::Path;
 
     const NO_BACKEND: &str = "there is no oracle backend for this platform";
@@ -182,6 +241,10 @@ mod none {
         _package: &Path,
         _cells: &[&str],
     ) -> Result<Vec<Protection>, Verdict> {
+        Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
+    }
+
+    pub(crate) fn ran_by(_at: &Where, _package: &Path, _function: &str) -> Result<Ran, Verdict> {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
 }
@@ -268,6 +331,17 @@ pub fn asked_protection(
 ) -> Option<Result<Vec<Protection>, Verdict>> {
     match protection(package, cells) {
         Ok(read) => Some(Ok(read)),
+        Err(verdict) => decided(verdict, required()).map(Err),
+    }
+}
+
+/// Ask the oracle to run `function` in `package`, and say what a test should
+/// do about no answer: `None` to skip, as for [`asked`]. A package Excel would
+/// not open clean is an answer, and comes back as its verdict; so is a
+/// function that failed, as [`Ran::Failed`].
+pub fn asked_ran(package: &Path, function: &str) -> Option<Result<Ran, Verdict>> {
+    match ran(package, function) {
+        Ok(said) => Some(Ok(said)),
         Err(verdict) => decided(verdict, required()).map(Err),
     }
 }
@@ -397,6 +471,74 @@ mod tests {
             panic!("a question Excel would not answer is no answer")
         };
         assert!(why.contains("no such range"), "and says why: {why}");
+    }
+
+    /// The word decides, and what follows it is kept whole: a value with
+    /// spaces in it, an empty one, and a function that returned text which
+    /// happens to look like an error value are all values.
+    #[test]
+    fn a_run_is_read_by_its_first_word_and_the_rest_is_kept_whole() {
+        assert_eq!(
+            ran_from("returned old"),
+            Ok(Ran::Returned("old".to_owned()))
+        );
+        assert_eq!(
+            ran_from("returned two words"),
+            Ok(Ran::Returned("two words".to_owned()))
+        );
+        assert_eq!(ran_from("returned"), Ok(Ran::Returned(String::new())));
+        assert_eq!(
+            ran_from("returned #VALUE!"),
+            Ok(Ran::Returned("#VALUE!".to_owned())),
+            "a value is a value, whatever it spells"
+        );
+        assert_eq!(
+            ran_from("failed #VALUE!"),
+            Ok(Ran::Failed("#VALUE!".to_owned()))
+        );
+        assert_eq!(
+            ran_from("failed #NAME?"),
+            Ok(Ran::Failed("#NAME?".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_neither_is_no_answer_and_says_what_it_was() {
+        for said in ["", "ran old", "Returned old"] {
+            let why = ran_from(said).expect_err("not a line a backend prints");
+            assert!(why.contains("unexpected") && why.ends_with(said), "{why}");
+        }
+    }
+
+    /// The name goes into a formula and an AppleScript string, so only a
+    /// plain VBA name is let through.
+    #[test]
+    fn only_a_plain_vba_name_is_callable() {
+        for name in ["Probe", "probe2", "Has_Underscore", "P"] {
+            assert!(callable(name), "{name}");
+        }
+        for name in [
+            "",
+            "2Probe",
+            "_Probe",
+            "Module1.Probe",
+            "Probe()",
+            "Pro be",
+            "Probe\"",
+            "Probé",
+        ] {
+            assert!(!callable(name), "{name}");
+        }
+    }
+
+    /// A name that is not callable is refused before any backend is asked,
+    /// so this holds on every platform without an Excel.
+    #[test]
+    fn an_uncallable_name_is_no_answer_before_excel_is_asked() {
+        let Err(Verdict::Unavailable(why)) = ran(Path::new("nowhere.xlsm"), "Probe()") else {
+            panic!("a name that cannot go into a formula is no answer")
+        };
+        assert!(why.contains("Probe()"), "{why}");
     }
 
     /// The control is a package, not a placeholder: a zip, holding a
