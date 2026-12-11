@@ -1,0 +1,415 @@
+//! The oracle: a real Excel deciding whether a package opens clean or demands
+//! repair.
+//!
+//! A tool that writes packages can hold what it wrote against bytes its tests
+//! spell out, which says the write landed where it was meant to and nothing
+//! else moved. It cannot say whether Excel will open the result without
+//! complaint, because the only thing that knows that is Excel. So this is the
+//! one judge a tool does not supply for itself.
+//!
+//! [`opened`] answers [`Verdict::Clean`], [`Verdict::Repair`] or
+//! [`Verdict::Unavailable`]. [`protection`] opens a package the same way and,
+//! once Excel holds it open clean, asks what Excel makes of some of its cells;
+//! short of a clean open it answers the verdict instead. Unavailable is not a
+//! failure: a machine with no Excel, or an operating system with no backend
+//! here, cannot answer, and a suite that cannot be run is not a suite that has
+//! failed. Setting [`REQUIRE`] to `require` turns that round, for the one
+//! machine where the oracle is meant to run and its silence would mean a
+//! broken harness rather than an absent Excel.
+//!
+//! Nothing in here should run unless an ignored test is asked for by name,
+//! because driving a GUI application is slow, needs a logged-in session, and
+//! on a Mac has Excel to itself while it runs. The Mac backend also needs
+//! Accessibility permission for whatever runs the tests, because the verdict
+//! is read off the screen: without it System Events reports no windows for any
+//! application at all and every package looks like a timeout. So the
+//! permission is asked about before Excel is launched, and its absence is a
+//! skip that says what to grant rather than a suite of timeouts. Setting
+//! [`TRACE`] prints what Excel was seen to do, which is where to start when
+//! one does.
+//!
+//! How Excel is driven, and why it is driven that way, is ADR-0001 in this
+//! repository. The backends' own documentation says what each does.
+//!
+//! One backend is compiled in for each platform, and which one is the whole of
+//! the platform split. Everything else — the three answers, the skip-or-require
+//! policy, and the reading of what a backend printed — is shared, and so is
+//! every case that asks.
+
+use std::path::Path;
+
+// Both real backends are compiled on every platform, so that the Linux CI
+// job typechecks the two that it cannot run. Only one is ever called.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod windows;
+
+#[cfg(target_os = "macos")]
+use mac as backend;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use none as backend;
+#[cfg(target_os = "windows")]
+use windows as backend;
+
+/// What Excel made of a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Excel opened it and said nothing.
+    Clean,
+    /// Excel would not open it as it stands: it offered to recover what it
+    /// could, or opened a repaired copy.
+    Repair,
+    /// No answer, and why. Not a failure unless [`REQUIRE`] says it is.
+    Unavailable(String),
+}
+
+/// The variable that says an oracle must be there. Set it to `require` on a
+/// machine where a missing Excel means the harness is broken rather than the
+/// machine being the wrong one.
+pub const REQUIRE: &str = "EXCEL_ORACLE";
+
+/// The variable that, set to anything, has the oracle print what Excel was
+/// seen to do.
+pub const TRACE: &str = "EXCEL_ORACLE_TRACE";
+
+/// What Excel says one cell's format does once its sheet is protected: the
+/// range's `Locked` and `FormulaHidden`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protection {
+    /// Whether the cell cannot be edited on a protected sheet.
+    pub locked: bool,
+    /// Whether the cell's formula is hidden on a protected sheet.
+    pub hidden: bool,
+}
+
+/// Where Excel is, as a platform names it.
+///
+/// Not the same kind of thing on the two. A Mac has one Excel and it is an
+/// application bundle at a known path, so absence is a question about the
+/// filesystem. Windows has no path worth checking: what the backend reaches
+/// for is a COM class the installer registered, and absence is that class not
+/// answering — which is also how the Store build of Excel looks, having no COM
+/// interface at all.
+///
+/// So this carries whatever the platform's backend asks for, and a test
+/// simulating a machine without Excel names one that really is not there
+/// rather than a flag that says to pretend. The real absence check then runs,
+/// on both, which is the point: a simulated absence that skipped the check
+/// would be testing the pretence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Where(String);
+
+impl Where {
+    /// Where this platform keeps Excel.
+    pub fn installed() -> Self {
+        Where(INSTALLED.to_owned())
+    }
+
+    /// Somewhere Excel is not. Only a test simulating a machine without one
+    /// has any business asking for this.
+    pub fn nowhere() -> Self {
+        Where(NOWHERE.to_owned())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "macos")]
+const INSTALLED: &str = "/Applications/Microsoft Excel.app";
+#[cfg(target_os = "macos")]
+const NOWHERE: &str = "/Applications/No Such Excel.app";
+
+/// The program id Excel registers. A desktop install answers to it; the Store
+/// build does not, having no COM interface, and neither does a machine with no
+/// Excel — which is why one reading covers both.
+#[cfg(target_os = "windows")]
+const INSTALLED: &str = "Excel.Application";
+#[cfg(target_os = "windows")]
+const NOWHERE: &str = "Excel.NoSuchApplication";
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const INSTALLED: &str = "nowhere this build knows to look";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const NOWHERE: &str = "nowhere this build knows to look";
+
+/// Ask Excel to open `package`, and say what it made of it.
+///
+/// Excel is left with no workbooks open however this ends: the one that was
+/// opened is closed without saving, and a repair prompt is answered `No` so
+/// that nothing is recovered and nothing is left on screen.
+///
+/// An Excel that already has a workbook open belongs to whoever is using the
+/// machine, so the oracle refuses rather than closing something it did not
+/// open.
+pub fn opened(package: &Path) -> Verdict {
+    opened_by(&Where::installed(), package)
+}
+
+/// The oracle, told where Excel is. Only [`opened`] and a test simulating a
+/// machine without Excel have any business saying.
+pub fn opened_by(at: &Where, package: &Path) -> Verdict {
+    backend::opened_by(at, package)
+}
+
+/// Ask Excel to open `package` and say, for each of `cells` on its first
+/// sheet, whether it is locked and its formula hidden: what Excel itself
+/// makes of however the package spells the cell's protection.
+///
+/// A package Excel will not open clean has no answer to give, and comes back
+/// as the verdict it got instead.
+pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Verdict> {
+    protection_by(&Where::installed(), package, cells)
+}
+
+/// [`protection`], told where Excel is.
+fn protection_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Verdict> {
+    backend::protection_by(at, package, cells)
+}
+
+/// The backend of a platform that has none, and the suites say so rather
+/// than answering.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod none {
+    use super::{Protection, Verdict, Where};
+    use std::path::Path;
+
+    const NO_BACKEND: &str = "there is no oracle backend for this platform";
+
+    pub(crate) fn opened_by(_at: &Where, _package: &Path) -> Verdict {
+        Verdict::Unavailable(NO_BACKEND.to_owned())
+    }
+
+    pub(crate) fn protection_by(
+        _at: &Where,
+        _package: &Path,
+        _cells: &[&str],
+    ) -> Result<Vec<Protection>, Verdict> {
+        Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
+    }
+}
+
+/// What a question asked of an open workbook comes to, given the verdict on
+/// opening it: `ask`'s answer where Excel opened it clean, and otherwise the
+/// verdict, since a workbook Excel did not open clean has nothing to say. A
+/// question Excel would not answer is no answer, and says so. Both backends
+/// come through here.
+fn answered_clean<T>(
+    verdict: Verdict,
+    ask: impl FnOnce() -> Result<T, String>,
+) -> Result<T, Verdict> {
+    match verdict {
+        Verdict::Clean => ask().map_err(|why| {
+            Verdict::Unavailable(format!(
+                "Excel opened the package clean and would not answer the question: {why}"
+            ))
+        }),
+        other => Err(other),
+    }
+}
+
+/// What a backend's one line about the open means. The Mac's watcher and the
+/// Windows script print the same line, so one reading serves both: a word,
+/// a space, and whatever Excel was seen to say.
+fn read(said: &str) -> Verdict {
+    match said.split_once(' ') {
+        Some(("repair", _)) | Some(("repaired", _)) => Verdict::Repair,
+        Some(("clean", _)) => Verdict::Clean,
+        Some(("unavailable", why)) => Verdict::Unavailable(why.to_owned()),
+        _ => Verdict::Unavailable(format!(
+            "the oracle script said something unexpected: {said}"
+        )),
+    }
+}
+
+/// What a backend printed about protection, one line a cell, read into one
+/// answer for each of `cells` in the order they were asked about.
+///
+/// A line is the cell, then `Locked`, then `FormulaHidden`, each `true` or
+/// `false` in either case: AppleScript says `true`, PowerShell `True`. A
+/// cell no line is about, or a line that is not two booleans, is no answer,
+/// and what was said comes back with it.
+pub fn protections(said: &str, cells: &[&str]) -> Result<Vec<Protection>, String> {
+    let flag = |word: &str| match word.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("'{word}' is not true or false, in: {said}")),
+    };
+    cells
+        .iter()
+        .map(|cell| {
+            let line = said
+                .lines()
+                .map(str::trim)
+                .find(|line| line.split(' ').next() == Some(cell))
+                .ok_or_else(|| format!("nothing was said about {cell}, in: {said}"))?;
+            match line.split(' ').collect::<Vec<_>>()[..] {
+                [_, locked, hidden] => Ok(Protection {
+                    locked: flag(locked)?,
+                    hidden: flag(hidden)?,
+                }),
+                _ => Err(format!("'{line}' is not a cell and two answers")),
+            }
+        })
+        .collect()
+}
+
+/// Ask the oracle, and say what a test should do about no answer.
+///
+/// `None` means skip. The reason is printed either way, because a suite that
+/// quietly skipped is one nobody notices has stopped running.
+pub fn asked(package: &Path) -> Option<Verdict> {
+    decided(opened(package), required())
+}
+
+/// Ask the oracle about the protection of `cells`, and say what a test should
+/// do about no answer: `None` to skip, as for [`asked`]. A package Excel would
+/// not open clean is an answer, and comes back as its verdict.
+pub fn asked_protection(
+    package: &Path,
+    cells: &[&str],
+) -> Option<Result<Vec<Protection>, Verdict>> {
+    match protection(package, cells) {
+        Ok(read) => Some(Ok(read)),
+        Err(verdict) => decided(verdict, required()).map(Err),
+    }
+}
+
+/// What a test does about an answer, apart from the asking so that both
+/// halves of the policy can be held to without an Excel to hand.
+///
+/// `None` means skip, and the reason is printed rather than swallowed: a
+/// suite that quietly skipped is one nobody notices has stopped running.
+pub fn decided(said: Verdict, required: bool) -> Option<Verdict> {
+    match said {
+        Verdict::Unavailable(why) => {
+            assert!(
+                !required,
+                "{REQUIRE}=require, and the oracle could not answer: {why}"
+            );
+            if unheard(&why) {
+                eprintln!("skipping: the oracle could not answer: {why}");
+            }
+            None
+        }
+        answered => Some(answered),
+    }
+}
+
+/// Whether this is the first time a run has been told `why`.
+///
+/// One case may ask the oracle fifty times, and fifty identical paragraphs
+/// about a missing permission bury the line that says how many packages Excel
+/// actually saw. Each distinct reason is worth reading once; the same one
+/// fifty times is not.
+fn unheard(why: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static HEARD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    HEARD
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .expect("the set of reasons already printed")
+        .insert(why.to_owned())
+}
+
+/// Whether the environment says an oracle must be there.
+fn required() -> bool {
+    requires(std::env::var(REQUIRE).ok().as_deref())
+}
+
+/// The reading of [`REQUIRE`], apart from the environment so that a test can
+/// say what each setting means without setting anything.
+pub fn requires(set_to: Option<&str>) -> bool {
+    set_to == Some("require")
+}
+
+/// Whether the environment asks for what Excel was seen to do.
+fn tracing() -> bool {
+    std::env::var_os(TRACE).is_some()
+}
+
+/// The package the Windows backend opens first, to prove that Excel and the
+/// session are working before it reads anything into the subject failing.
+///
+/// One sheet, holding the word `hello` in `A1`, saved by Excel for Mac with
+/// its document properties emptied. It came from xlsplice's fixtures, where
+/// that suite asserts it opens clean, and the ignored case in this crate's
+/// own tests asks the same of it.
+pub const CONTROL: &[u8] = include_bytes!("../control/control.xlsx");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one line each backend prints is read the same way, whichever
+    /// printed it: the word decides, and what follows it is Excel's own
+    /// account, kept for diagnosis where there is no verdict.
+    #[test]
+    fn a_backends_line_is_read_by_its_first_word() {
+        assert_eq!(read("clean Book.xlsx"), Verdict::Clean);
+        assert_eq!(
+            read("repair Excel offered to recover the workbook"),
+            Verdict::Repair
+        );
+        assert_eq!(
+            read("repaired Book.xlsx [Repaired]"),
+            Verdict::Repair,
+            "both spellings of a repair are one verdict"
+        );
+        assert_eq!(
+            read("unavailable Excel was not granted the file and asked for it"),
+            Verdict::Unavailable("Excel was not granted the file and asked for it".to_owned())
+        );
+    }
+
+    /// Anything else is no answer rather than a guess, and says what was
+    /// printed, because a script that has started printing something new is
+    /// a harness that has changed and wants reading.
+    #[test]
+    fn a_line_no_backend_prints_is_no_answer_and_says_what_it_was() {
+        for said in ["", "clean", "opened Book.xlsx", "Clean Book.xlsx"] {
+            let Verdict::Unavailable(why) = read(said) else {
+                panic!("'{said}' is not a line a backend prints, so it is no verdict")
+            };
+            assert!(
+                why.contains("unexpected") && why.ends_with(said),
+                "the reason quotes the line: {why}"
+            );
+        }
+    }
+
+    /// A question is only asked of a workbook Excel opened clean. Short of
+    /// that the verdict is the answer, and the question is never put.
+    #[test]
+    fn a_question_is_asked_only_of_a_clean_open() {
+        assert_eq!(answered_clean(Verdict::Clean, || Ok(7)), Ok(7));
+        assert_eq!(
+            answered_clean(Verdict::Repair, || -> Result<(), String> {
+                panic!("a repaired workbook is not asked anything")
+            }),
+            Err(Verdict::Repair)
+        );
+        let Err(Verdict::Unavailable(why)) =
+            answered_clean(Verdict::Clean, || -> Result<(), String> {
+                Err("no such range".to_owned())
+            })
+        else {
+            panic!("a question Excel would not answer is no answer")
+        };
+        assert!(why.contains("no such range"), "and says why: {why}");
+    }
+
+    /// The control is a package, not a placeholder: a zip, holding a
+    /// workbook.
+    #[test]
+    fn the_control_is_a_workbook() {
+        assert!(CONTROL.starts_with(b"PK\x03\x04"), "a zip begins so");
+        let names = |needle: &[u8]| CONTROL.windows(needle.len()).any(|w| w == needle);
+        assert!(names(b"xl/workbook.xml"));
+        assert!(names(b"[Content_Types].xml"));
+    }
+}

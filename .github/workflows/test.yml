@@ -1,0 +1,47 @@
+# The only workflow, and it runs on a push to master or a pull request. One
+# job on one platform, because that is all the suite needs: the cases that
+# drive Excel are ignored, and run by hand on a machine with Excel. Both real
+# backends are compiled on every platform, so this job typechecks and lints
+# the Mac and Windows backends it cannot run.
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: cargo test (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+      - run: cargo test --locked
+
+      # The floor `Cargo.toml` declares, read from there so it is written
+      # once. The tools that depend on this build it on their own floors, so
+      # this one must not creep above theirs unnoticed.
+      - name: The declared rust-version still builds
+        run: |
+          floor=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+          echo "Cargo.toml declares rust-version = $floor"
+          rustup toolchain install "$floor" --profile minimal --no-self-update
+          cargo "+$floor" check --locked --all-targets

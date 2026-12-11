@@ -1,0 +1,17 @@
+[package]
+name = "excel-oracle"
+version = "0.1.0"
+edition = "2024"
+# Edition 2024 is the floor, and nothing here asks for more. CI holds it, in
+# `.github/workflows/test.yml`, reading the number from here.
+rust-version = "1.85"
+license = "MIT"
+description = "A real Excel, asked whether it opens a package clean"
+repository = "https://github.com/niko86/excel-oracle"
+# A test-support crate the tools take as a git dev-dependency pinned by
+# `rev`, never a thing to put on crates.io. See ADR-0002 in vbasplice.
+publish = false
+
+# None, and none to come: the tools' Linux CI builds this on every push and
+# never runs it, so it must cost nothing to build.
+[dependencies]
