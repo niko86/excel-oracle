@@ -39,6 +39,9 @@ use crate::{
 /// was proved on, and a laden one takes longer.
 const WAIT: u32 = 90;
 
+/// Excel's process name, which is what [`running`] and the kill match on.
+const EXCEL: &str = "Microsoft Excel";
+
 /// How long to leave between an Excel going and the next one being asked for.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(2000);
 
@@ -347,7 +350,7 @@ fn closed_down(wedged: Option<String>) -> Option<String> {
         }
     }
     let _ = Command::new("/usr/bin/pkill")
-        .args(["-9", "-f", "MacOS/Microsoft Excel"])
+        .args(["-9", "-x", EXCEL])
         .status();
     if gone() {
         return None;
@@ -396,9 +399,15 @@ end tell"#)
 
 /// Whether Excel is running, asked of the process table rather than of Excel,
 /// because asking Excel would launch it.
+///
+/// By the process's name, `Microsoft Excel`, and never by its command line.
+/// Matched by command line, any process that mentions Excel's path in its
+/// arguments (a shell running a `grep` for it, say) reads as Excel, and then
+/// [`tell`] asks a question that launches the wedged Excel this file is built
+/// to avoid. That happened twice on 2026-12-11.
 fn running() -> bool {
     Command::new("/usr/bin/pgrep")
-        .args(["-f", "MacOS/Microsoft Excel"])
+        .args(["-x", EXCEL])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
@@ -600,6 +609,42 @@ fn run(script: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::load_failure;
+
+    /// Whether Excel is running is a question about a process called
+    /// `Microsoft Excel`, not about any command line that mentions it. A
+    /// command line that did mention it once made the oracle think Excel was
+    /// up, ask it something, and so launch the wedged, windowless Excel
+    /// ADR-0001 describes. A decoy that names Excel in its arguments must not
+    /// count. Skipped while a real Excel is up, which would answer yes for
+    /// the right reason.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_line_that_mentions_excel_is_not_excel() {
+        let real = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "Microsoft Excel"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if real {
+            eprintln!("skipping: a real Excel is running");
+            return;
+        }
+        let mut decoy = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "sleep 30; true",
+                "/Applications/Microsoft Excel.app/Contents/MacOS/Microsoft Excel",
+            ])
+            .spawn()
+            .expect("a decoy process");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let seen = super::running();
+        let _ = decoy.kill();
+        let _ = decoy.wait();
+        assert!(
+            !seen,
+            "a process that only names Excel in its arguments is not Excel"
+        );
+    }
 
     /// Visual Basic's words are kept and its question is dropped, since it
     /// was answered; the repair Excel offered after is said when it was.
