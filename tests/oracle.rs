@@ -9,7 +9,8 @@
 use std::path::PathBuf;
 
 use excel_oracle::{
-    CONTROL, Protection, Verdict, Where, asked, decided, opened_by, protections, requires,
+    CONTROL, Protection, Ran, Verdict, Where, asked, asked_ran, decided, opened_by, protections,
+    requires,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -137,5 +138,99 @@ fn the_control_opens_clean() {
 
     if let Some(said) = asked(&package.path) {
         assert_eq!(said, Verdict::Clean, "the control must open clean");
+    }
+}
+
+/// The variable naming a directory of packages Excel saved, for the cases
+/// that need a VBA project: `returns-old.xlsm`, whose one module holds
+/// `Probe` returning `"old"`; `raises.xlsm`, whose `Probe` raises an error;
+/// and `needs-repair.xlsm`, the first with its worksheet's elements put out of
+/// order. Packages Excel saved carry their author, so the directory is kept
+/// outside every repository, and unset it is a skip.
+const PACKAGES: &str = "EXCEL_ORACLE_PACKAGES";
+
+/// The package `name` from [`PACKAGES`], or `None` to skip, saying why.
+fn package(name: &str) -> Option<PathBuf> {
+    let Some(directory) = std::env::var_os(PACKAGES) else {
+        eprintln!("skipping: {PACKAGES} is not set, so there are no packages Excel saved");
+        return None;
+    };
+    let path = PathBuf::from(directory).join(name);
+    assert!(path.is_file(), "{PACKAGES} must hold {name}");
+    Some(path)
+}
+
+/// #34: a function Excel runs answers what it returned.
+#[test]
+#[ignore = "drives Excel"]
+fn a_function_that_returns_answers_its_value() {
+    let Some(package) = package("returns-old.xlsm") else {
+        return;
+    };
+
+    if let Some(said) = asked_ran(&package, "Probe") {
+        assert_eq!(said, Ok(Ran::Returned("old".to_owned())));
+    }
+}
+
+/// #34: a function that raises an error, and one that is not there, are
+/// findings about the package rather than faults in the oracle: each answers
+/// `Failed`. And Excel is left fit to open the package after, which answers
+/// as it would have alone.
+#[test]
+#[ignore = "drives Excel"]
+fn a_function_that_fails_answers_failed_and_the_next_package_still_runs() {
+    let (Some(raises), Some(returns)) = (package("raises.xlsm"), package("returns-old.xlsm"))
+    else {
+        return;
+    };
+
+    let Some(raised) = asked_ran(&raises, "Probe") else {
+        return;
+    };
+    assert!(
+        matches!(raised, Ok(Ran::Failed(_))),
+        "an error raised in the function is a failure: {raised:?}"
+    );
+    let missing = asked_ran(&returns, "NoSuchFunction");
+    assert!(
+        matches!(missing, Some(Ok(Ran::Failed(_)))),
+        "a function that is not there is a failure: {missing:?}"
+    );
+    assert_eq!(
+        asked_ran(&returns, "Probe"),
+        Some(Ok(Ran::Returned("old".to_owned()))),
+        "and the next package runs as it would have alone"
+    );
+}
+
+/// #34: a package Excel must repair answers its verdict, and its function is
+/// never run.
+#[test]
+#[ignore = "drives Excel"]
+fn a_package_excel_must_repair_answers_repair_and_runs_nothing() {
+    let Some(package) = package("needs-repair.xlsm") else {
+        return;
+    };
+
+    if let Some(said) = asked_ran(&package, "Probe") {
+        assert_eq!(said, Err(Verdict::Repair));
+    }
+}
+
+/// A package with macros opens clean. Excel's prompt about them is drawn over
+/// the document window the watcher reads as a clean open, so `opened` leaves
+/// it up, and tidying away answers it with *Disable Macros* (ADR-0002). This
+/// holds that a package with macros is a clean open, and that the tidying
+/// still puts Excel away.
+#[test]
+#[ignore = "drives Excel"]
+fn a_package_with_macros_opens_clean() {
+    let Some(package) = package("returns-old.xlsm") else {
+        return;
+    };
+
+    if let Some(said) = asked(&package) {
+        assert_eq!(said, Verdict::Clean);
     }
 }

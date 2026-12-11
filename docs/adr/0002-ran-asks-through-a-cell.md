@@ -1,0 +1,44 @@
+# `ran` asks through a cell, not through `run VB macro`
+
+`ran(package, function)` answers what a function in a package returns once
+Excel has it open clean with its macros enabled. On the Mac there were two
+ways to ask, and both were tried on Excel for Mac 16.115.3 on 2026-12-11
+against packages saved by hand (niko86/vbasplice#34; the scripts are on the
+`prototype/ran-mac` branch).
+
+**`run VB macro`** returns a function's value, so it answers the ordinary case.
+But a runtime error inside the function opens VBA's error window, an ordinary
+window rather than a dialog, and the command blocks behind it. Pressing *End*
+there crashed Excel, twice, and Microsoft Error Reporting then offered to
+recover the workbook at the next launch.
+
+**A formula** answers the same question with no window at all. `=Probe()` in a
+cell of a sheet added for the purpose: the cell's `value` is the text the
+function returned, or `missing value` when it failed, and its `string value`
+is then the error Excel shows: `#VALUE!` for an error raised in the function,
+`#NAME?` for one it cannot find or may not run. Excel stays up, and quits
+cleanly.
+
+We decided on the formula.
+
+## Consequences
+
+- `Ran::Failed` carries the cell's error value, not VBA's message. That says
+  whether the function ran to a value, which is what the survey needs, and no
+  more.
+- Whether a value came back is read from `value`, never from what the cell
+  shows, so a function returning the text `#VALUE!` is a value, and the
+  reading does not depend on Excel's language.
+- The sheet is added, so nothing of the package is written over, and the
+  workbook is closed without saving, as for every question.
+- *Enable Macros* is pressed through the accessibility interface, as the repair
+  prompt is answered. An Excel that never asks shows no prompt and is not a
+  failure; one that never runs macros answers `#NAME?`.
+- The prompt is drawn over the document window, which the watcher reads as a
+  clean open, so a plain `opened` leaves it up. Tidying away answers it with
+  *Disable Macros*.
+- Only a plain name (letters, digits and underscores, from a letter) can be asked for,
+  because it is written into a formula and a script.
+- Windows is not built (niko86/vbasplice#35). It may well be able to use
+  `Application.Run`, since nothing there is driven through the screen, and it
+  is decided when it is proved.

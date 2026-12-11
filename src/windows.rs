@@ -48,7 +48,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{CONTROL, Protection, Verdict, Where, answered_clean, protections, read};
+use crate::{CONTROL, Protection, Ran, Verdict, Where, answered_clean, protections, read};
 
 pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
     match said_by(at, package, "") {
@@ -189,6 +189,16 @@ fn powershell(script: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+}
+
+/// [`ran`](crate::ran) is not built for Windows yet. It is the Mac's first
+/// (niko86/vbasplice#34), and Windows follows in niko86/vbasplice#35, where
+/// it is proved the first time it runs; until then it is no answer, and says
+/// so, rather than a guess at what COM would do.
+pub(crate) fn ran_by(_at: &Where, _package: &Path, _function: &str) -> Result<Ran, Verdict> {
+    Err(Verdict::Unavailable(
+        "ran is not built for Windows yet (niko86/vbasplice#35)".to_owned(),
+    ))
 }
 
 /// The control package, written where Excel can open it, and taken away

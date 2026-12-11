@@ -30,7 +30,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::{Protection, Verdict, Where, answered_clean, protections, read, tracing};
+use crate::{
+    Protection, Ran, Verdict, Where, answered_clean, protections, ran_from, read, tracing,
+};
 
 /// How long to wait for Excel to open the package. Generous, because a cold
 /// Excel took some twenty seconds to draw its first window on the Mac this
@@ -101,6 +103,81 @@ pub(crate) fn protection_by(
         protections(&said, cells)
     })
 }
+
+/// [`ran`](crate::ran), on the Mac: the workbook opened as
+/// [`opened`](crate::opened) opens it, its macros enabled, and `function` run
+/// by a formula in a cell of a sheet added for the purpose.
+///
+/// Excel asks whether to enable macros the moment a package that has them
+/// opens: an untitled dialog, *Disable Macros* or *Enable Macros*, over the
+/// document window. The watcher reads the document window behind it as a
+/// clean open, so the dialog is still up when this begins, and *Enable
+/// Macros* is pressed through the accessibility interface, the way the
+/// repair prompt is answered. No dialog at all is not a failure: an Excel set
+/// to enable macros without asking shows none, and an Excel set never to run
+/// them shows none either, and then the formula says `#NAME?`.
+///
+/// The function runs in a formula rather than through `run VB macro`. That
+/// command does return a function's value, but an error raised inside the
+/// function stops it behind VBA's own error window, and pressing *End* there
+/// crashed Excel on the Mac it was tried on (niko86/vbasplice#34). A formula
+/// that fails just shows an error value in its cell. The sheet is added so
+/// that nothing of the package's own is written over, and the workbook is
+/// closed without saving, as always.
+///
+/// Excel's `value` of a cell holding an error is `missing value`, and of a
+/// cell holding text is that text, so which of the two came back is read from
+/// `value` and never from what the cell shows: a function returning the text
+/// `#VALUE!` is a value.
+pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
+    open_then(at, package, || {
+        let enabled = run(ENABLE)?;
+        // The project loads once the dialog goes, and a formula asked for in
+        // that moment can find no function yet.
+        std::thread::sleep(SETTLE);
+        let said = tell(&format!(
+            "set s to make new worksheet at end of active workbook\n\
+             set r to range \"A1\" of s\n\
+             set formula of r to \"={function}()\"\n\
+             calculate\n\
+             set v to value of r\n\
+             if v is missing value then return \"failed \" & (string value of r)\n\
+             return \"returned \" & (v as text)"
+        ))?;
+        if tracing() {
+            eprintln!(
+                "oracle: macros {}; {function} said {said:?}",
+                enabled.trim()
+            );
+        }
+        ran_from(said.trim_end_matches(['\r', '\n']))
+    })
+}
+
+/// Press *Enable Macros*, if Excel asks, within a few seconds of the
+/// document window appearing.
+const ENABLE: &str = r#"
+on run
+	repeat 20 times
+		tell application "System Events"
+			if exists process "Microsoft Excel" then
+				tell process "Microsoft Excel"
+					repeat with w in windows
+						if ((value of attribute "AXSubrole" of w) as text) is "AXDialog" then
+							if exists button "Enable Macros" of w then
+								click button "Enable Macros" of w
+								return "enabled"
+							end if
+						end if
+					end repeat
+				end tell
+			end if
+		end tell
+		delay 0.25
+	end repeat
+	return "not asked about"
+end run
+"#;
 
 /// Whether System Events will say what is on the screen, and why not when it
 /// will not.
@@ -383,6 +460,10 @@ on run
 					on error
 						try
 							click button "Cancel" of w
+						on error
+							try
+								click button "Disable Macros" of w
+							end try
 						end try
 					end try
 				end if
