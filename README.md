@@ -65,7 +65,9 @@ now. `docs/adr/0002-ran-asks-through-a-cell.md` says how it asks and why.
   names a directory of packages saved by hand:
   - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;
   - `raises.xlsm`, whose `Probe` raises an error;
-  - `needs-repair.xlsm`, the first with its worksheet's elements out of order.
+  - `needs-repair.xlsm`, the first with its worksheet's elements out of order;
+  - `fails-to-load.xlsm`, a package whose module Visual Basic cannot load, such
+    as vbasplice's raw-chunk variant of the first.
 
   Excel writes its user's name into what it saves, so keep the directory
   outside every repository. Unset, those cases skip.
