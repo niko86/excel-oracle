@@ -34,6 +34,12 @@ We decided on the formula.
 - *Enable Macros* is pressed through the accessibility interface, as the repair
   prompt is answered. An Excel that never asks shows no prompt and is not a
   failure; one that never runs macros answers `#NAME?`.
+- A module Visual Basic cannot load stops the load behind a dialog of its own
+  once macros are enabled, and Excel answers no Apple Event while it is up.
+  `ran` reads it, answers `No`, answers `No` again to the repair Excel then
+  offers, and answers `Ran::Failed` with Visual Basic's words: the package
+  opened clean and its code never loaded (niko86/vbasplice#36, decided
+  2026-12-11).
 - The prompt is drawn over the document window, which the watcher reads as a
   clean open, so a plain `opened` leaves it up. Tidying away answers it with
   *Disable Macros*.

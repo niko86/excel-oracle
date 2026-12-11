@@ -144,8 +144,9 @@ fn the_control_opens_clean() {
 /// The variable naming a directory of packages Excel saved, for the cases
 /// that need a VBA project: `returns-old.xlsm`, whose one module holds
 /// `Probe` returning `"old"`; `raises.xlsm`, whose `Probe` raises an error;
-/// and `needs-repair.xlsm`, the first with its worksheet's elements put out of
-/// order. Packages Excel saved carry their author, so the directory is kept
+/// `needs-repair.xlsm`, the first with its worksheet's elements put out of
+/// order; and `fails-to-load.xlsm`, a package whose module Visual Basic cannot
+/// load, such as vbasplice's raw-chunk variant of the first. Packages Excel saved carry their author, so the directory is kept
 /// outside every repository, and unset it is a skip.
 const PACKAGES: &str = "EXCEL_ORACLE_PACKAGES";
 
@@ -233,4 +234,26 @@ fn a_package_with_macros_opens_clean() {
     if let Some(said) = asked(&package) {
         assert_eq!(said, Verdict::Clean);
     }
+}
+
+/// niko86/vbasplice#36: a package that opens clean but whose module Visual
+/// Basic cannot load answers `Failed` with what Visual Basic said, rather
+/// than leaving Excel stuck behind its dialog.
+#[test]
+#[ignore = "drives Excel"]
+fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
+    let Some(package) = package("fails-to-load.xlsm") else {
+        return;
+    };
+
+    let Some(said) = asked_ran(&package, "Probe") else {
+        return;
+    };
+    let Ok(Ran::Failed(why)) = &said else {
+        panic!("a module that will not load is a failure: {said:?}")
+    };
+    assert!(
+        why.contains("loading"),
+        "Visual Basic's words are kept: {why}"
+    );
 }

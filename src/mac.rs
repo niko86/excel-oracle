@@ -133,8 +133,18 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
     open_then(at, package, || {
         let enabled = run(ENABLE)?;
         // The project loads once the dialog goes, and a formula asked for in
-        // that moment can find no function yet.
-        std::thread::sleep(SETTLE);
+        // that moment can find no function yet. Waiting is also when a
+        // project that will not load says so.
+        let loaded = run(LOADED)?;
+        if let Some(why) = loaded.trim().strip_prefix("failed ") {
+            if tracing() {
+                eprintln!(
+                    "oracle: macros {}; the project did not load: {why}",
+                    enabled.trim()
+                );
+            }
+            return Ok(Ran::Failed(load_failure(why)));
+        }
         let said = tell(&format!(
             "set s to make new worksheet at end of active workbook\n\
              set r to range \"A1\" of s\n\
@@ -153,6 +163,79 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
         ran_from(said.trim_end_matches(['\r', '\n']))
     })
 }
+
+/// What Visual Basic said about a project it could not load, without the
+/// question it asked: "An error occurred while loading 'Module1'." and not
+/// "Do you want to continue loading the project?", which was answered `No`.
+fn load_failure(said: &str) -> String {
+    match said.split_once(" Do you want") {
+        Some((before, after)) => {
+            let repaired = after.split_once("; ").map_or("", |(_, rest)| rest);
+            match repaired {
+                "" => before.to_owned(),
+                _ => format!("{before} {repaired}"),
+            }
+        }
+        None => said.to_owned(),
+    }
+}
+
+/// Wait for the project to load, and say so, or say why it did not.
+///
+/// A module Visual Basic cannot load stops the load behind a dialog of its
+/// own once macros are enabled: *An error occurred while loading 'Module1'.
+/// Do you want to continue loading the project?* While it is up Excel answers
+/// no Apple Event, so it is read and answered `No` here, before anything is
+/// asked of the workbook. Excel then offers to repair the workbook, and that
+/// is answered `No` too, as the watcher answers it, and said. Seen on Excel
+/// for Mac 16.115.3 with a module stored as one raw chunk
+/// (niko86/vbasplice#36); a finding about the package, so it is
+/// [`Ran::Failed`] with Visual Basic's words, decided on 2026-12-11.
+///
+/// No such dialog within a few seconds is a project that loaded, and the
+/// wait is what gives it time to.
+const LOADED: &str = r#"
+on run
+	repeat 16 times
+		delay 0.25
+		tell application "System Events"
+			if exists process "Microsoft Excel" then
+				tell process "Microsoft Excel"
+					repeat with w in windows
+						if ((value of attribute "AXSubrole" of w) as text) is "AXDialog" then
+							set said to ""
+							repeat with t in static texts of w
+								set v to (value of t) as text
+								if v is not "" and v is not "Microsoft Visual Basic" then set said to said & v
+							end repeat
+							if said contains "error occurred while loading" then
+								click button "No" of w
+								repeat 20 times
+									delay 0.25
+									repeat with r in windows
+										if ((value of attribute "AXSubrole" of r) as text) is "AXDialog" then
+											set offered to ""
+											repeat with t in static texts of r
+												set offered to offered & ((value of t) as text)
+											end repeat
+											if offered contains "We found a problem with some content" then
+												click button "No" of r
+												return "failed " & said & "; Excel then offered to repair the workbook."
+											end if
+										end if
+									end repeat
+								end repeat
+								return "failed " & said
+							end if
+						end if
+					end repeat
+				end tell
+			end if
+		end tell
+	end repeat
+	return "loaded"
+end run
+"#;
 
 /// Press *Enable Macros*, if Excel asks, within a few seconds of the
 /// document window appearing.
@@ -512,4 +595,29 @@ fn run(script: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_failure;
+
+    /// Visual Basic's words are kept and its question is dropped, since it
+    /// was answered; the repair Excel offered after is said when it was.
+    #[test]
+    fn a_load_failure_keeps_what_visual_basic_said_and_not_what_it_asked() {
+        assert_eq!(
+            load_failure(
+                "An error occurred while loading 'Module1'. Do you want to continue loading the \
+                 project?; Excel then offered to repair the workbook."
+            ),
+            "An error occurred while loading 'Module1'. Excel then offered to repair the workbook."
+        );
+        assert_eq!(
+            load_failure(
+                "An error occurred while loading 'Module1'. Do you want to continue loading the project?"
+            ),
+            "An error occurred while loading 'Module1'."
+        );
+        assert_eq!(load_failure("something else"), "something else");
+    }
 }
