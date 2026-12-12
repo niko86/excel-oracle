@@ -1,0 +1,31 @@
+# excel-oracle
+
+Test support that asks a real Excel what it makes of a file another program
+wrote, so that a test can hold to Excel's answer and not to a guess at it.
+
+## Language
+
+**Package**:
+The file Excel is asked about: a workbook as it is on disk, such as an
+`.xlsx` or `.xlsm`.
+_Avoid_: file, workbook (a workbook is what Excel has open, once it has)
+
+**Verdict**:
+What Excel made of opening a package: clean, repair, or no answer and why.
+_Avoid_: result, status, outcome
+
+**Control**:
+The package known to open clean, which a backend may open first to show that
+Excel and the session are working before a verdict on anything else is
+believed.
+_Avoid_: fixture, baseline, sample
+
+**Look**:
+One reading of the screen: every window Excel is showing, with its title, its
+kind, its words and its buttons.
+_Avoid_: snapshot, poll, scrape
+
+**Watcher**:
+The wait, on the Mac, for a package to open: look after look until one
+settles the verdict or the time runs out.
+_Avoid_: poller, monitor, listener
