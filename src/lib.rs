@@ -90,7 +90,7 @@ pub enum Ran {
     /// The function ran and returned this, as text.
     Returned(String),
     /// The function did not run to a value, and this is what Excel showed
-    /// instead: on the Mac, the cell's error value, such as `#VALUE!` for an
+    /// instead: the cell's error value, such as `#VALUE!` for an
     /// error raised inside the function or `#NAME?` for one Excel cannot find
     /// or was not allowed to run. A finding about the package, not a fault in
     /// the oracle.
@@ -186,8 +186,8 @@ pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Ver
 /// digits and underscores, starting with a letter), because it is written
 /// into a formula: anything else is no answer, and says so.
 ///
-/// How the function is run is the backend's business; on the Mac it is
-/// written into a cell as `=function()`, which ADR-0002 explains.
+/// How the function is run is the backend's business; both write it into a
+/// cell as `=function()`, which ADR-0002 explains.
 pub fn ran(package: &Path, function: &str) -> Result<Ran, Verdict> {
     if !callable(function) {
         return Err(Verdict::Unavailable(format!(

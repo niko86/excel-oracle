@@ -257,3 +257,54 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
         "Visual Basic's words are kept: {why}"
     );
 }
+
+/// niko86/vbasplice#35, beside the Mac's: the questions the cases above ask
+/// of [`PACKAGES`], asked of Windows' Excel through COM, each answer printed
+/// on a line of its own for the record niko86/vbasplice#46 keeps.
+///
+/// Two things are not known on Windows, so this asserts neither and prints
+/// both. Nothing presses *Enable Macros* there, so `returns-old.xlsm`
+/// answering `"old"` is what says macros ran without a prompt. And what a
+/// project that will not load comes to is whatever `fails-to-load.xlsm`
+/// answers; the Mac's case above holds Visual Basic's words to the Mac's
+/// wording. The rest are held as the Mac holds them.
+///
+/// ```text
+/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture on_windows
+/// ```
+#[test]
+#[ignore = "drives Excel"]
+fn on_windows_each_package_answers_and_what_it_said_is_printed() {
+    if !cfg!(target_os = "windows") {
+        eprintln!("skipping: this asks Windows' Excel, and the cases above ask the Mac's");
+        return;
+    }
+    let mut answers = Vec::new();
+    for (name, function) in [
+        ("returns-old.xlsm", "Probe"),
+        ("raises.xlsm", "Probe"),
+        ("returns-old.xlsm", "NoSuchFunction"),
+        ("needs-repair.xlsm", "Probe"),
+        ("fails-to-load.xlsm", "Probe"),
+    ] {
+        let Some(package) = package(name) else {
+            return;
+        };
+        let Some(said) = asked_ran(&package, function) else {
+            return;
+        };
+        println!("{name} {function}: {said:?}");
+        answers.push(said);
+    }
+    assert!(
+        matches!(&answers[1], Ok(Ran::Failed(_))),
+        "an error raised in the function is a failure: {:?}",
+        answers[1]
+    );
+    assert!(
+        matches!(&answers[2], Ok(Ran::Failed(_))),
+        "a function that is not there is a failure: {:?}",
+        answers[2]
+    );
+    assert_eq!(answers[3], Err(Verdict::Repair));
+}
