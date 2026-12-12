@@ -48,7 +48,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{CONTROL, Protection, Ran, Verdict, Where, answered_clean, protections, read};
+use crate::{
+    CONTROL, Protection, Ran, Verdict, Where, answered_clean, protections, ran_from, read, tracing,
+};
 
 pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
     match said_by(at, package, "") {
@@ -161,13 +163,27 @@ Write-Output $said
 }
 
 /// A path as the body of a PowerShell single-quoted string, where the only
-/// character with a meaning is the quote itself and it is escaped by doubling.
+/// characters with a meaning are the quotes, each escaped by doubling.
 ///
 /// Single quotes rather than double, because a single-quoted string
 /// interpolates nothing: a versioned template may be called `Report
 /// [v12].xlsm`, and a package could as easily hold a `$`.
 fn single_quoted(path: &Path) -> String {
-    path.display().to_string().replace('\'', "''")
+    single_quoted_text(&path.display().to_string())
+}
+
+/// Text as the body of a PowerShell single-quoted string. PowerShell takes
+/// any of four characters for the quote, the plain one and three curly ones,
+/// so each is doubled, which PowerShell reads back as the one character.
+fn single_quoted_text(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted
 }
 
 /// Run a PowerShell script and give back what it printed.
@@ -191,14 +207,71 @@ fn powershell(script: &str) -> Result<String, String> {
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
-/// [`ran`](crate::ran) is not built for Windows yet. It is the Mac's first
-/// (niko86/vbasplice#34), and Windows follows in niko86/vbasplice#35, where
-/// it is proved the first time it runs; until then it is no answer, and says
-/// so, rather than a guess at what COM would do.
-pub(crate) fn ran_by(_at: &Where, _package: &Path, _function: &str) -> Result<Ran, Verdict> {
-    Err(Verdict::Unavailable(
-        "ran is not built for Windows yet (niko86/vbasplice#35)".to_owned(),
-    ))
+/// [`ran`](crate::ran) on Windows: the package opened as
+/// [`opened`](crate::opened) opens it, and while it is open, `function` run
+/// by a formula in a cell of a sheet added for the purpose, as on the Mac
+/// (ADR-0002).
+///
+/// COM's `Application.Run` would return the value directly, but the Mac
+/// showed a runtime error under the equivalent command opening VBA's modal
+/// error window, and an Excel nobody can see has nobody to close it. A
+/// formula that fails just shows an error value in its cell.
+///
+/// Nothing presses *Enable Macros*. Microsoft documents that a workbook
+/// opened through automation runs its macros without asking
+/// (`AutomationSecurity`), but that has not been seen here, and neither has
+/// what Windows does with a project that will not load; so whatever the
+/// cell says is the answer, and niko86/vbasplice#46 settles both.
+pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
+    let said = said_by(at, package, &running(function))?;
+    if tracing() {
+        eprintln!("oracle: {function} said {said:?}");
+    }
+    ran_said(&said)
+}
+
+/// The PowerShell [`ran_by`] runs while the package is open: add a sheet,
+/// write `=function()` into its first cell, and add one line to `$said`.
+///
+/// `returned` and the cell's `Value2` as text, or `failed` and what the cell
+/// shows when `Value2` is an error. COM hands a cell's error value over as a
+/// 32-bit integer and every other value as text, a double, a boolean or
+/// nothing, so whether the function failed is read from the type and never
+/// from what the cell shows: a function returning the text `#VALUE!` is a
+/// value. A step Excel refuses, such as adding a sheet to a workbook whose
+/// structure is protected, is `unanswered` and what Excel said, which
+/// [`ran_said`] takes for no answer. `Calculate` returns a value, and
+/// PowerShell prints any value nobody takes, ahead of the verdict's line, so
+/// it is taken.
+fn running(function: &str) -> String {
+    format!(
+        r#"
+            try {{
+                $sheet = $opened.Worksheets.Add()
+                $cell = $sheet.Range('A1')
+                $cell.Formula = '{formula}'
+                $null = $cell.Calculate()
+                $value = $cell.Value2
+                if ($value -is [int]) {{
+                    $said += "`nfailed " + $cell.Text
+                }} else {{
+                    $said += "`nreturned " + $value
+                }}
+            }} catch {{
+                $said += "`nunanswered " + $_.Exception.Message
+            }}"#,
+        formula = single_quoted_text(&format!("={function}()")),
+    )
+}
+
+/// What [`ran_by`]'s script printed, read into an answer: the verdict's line
+/// first, and only after a clean open the run's line, which [`ran_from`]
+/// reads as it does the Mac's. Only the line's end is taken off the value,
+/// so a value that ends in a space keeps it.
+fn ran_said(said: &str) -> Result<Ran, Verdict> {
+    let said = said.trim_end_matches(['\r', '\n']);
+    let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
+    answered_clean(read(verdict.trim()), || ran_from(rest))
 }
 
 /// The control package, written where Excel can open it, and taken away
@@ -235,5 +308,75 @@ impl Control {
 impl Drop for Control {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the script printed is the verdict's line and then the run's, and
+    /// a package Excel opened clean answers what its function did: the value
+    /// it returned, kept whole, or the error value its cell showed.
+    #[test]
+    fn a_clean_open_answers_what_the_function_did() {
+        assert_eq!(
+            ran_said("clean returns-old.xlsm\nreturned old\r\n"),
+            Ok(Ran::Returned("old".to_owned()))
+        );
+        assert_eq!(
+            ran_said("clean returns-old.xlsm\nreturned two words \r\n"),
+            Ok(Ran::Returned("two words ".to_owned())),
+            "only the line's end is taken off the value"
+        );
+        assert_eq!(
+            ran_said("clean returns-old.xlsm\nfailed #NAME?\r\n"),
+            Ok(Ran::Failed("#NAME?".to_owned()))
+        );
+    }
+
+    /// Short of a clean open the verdict is the answer, and nothing the
+    /// script printed after it is read.
+    #[test]
+    fn a_package_that_needed_repair_answers_repair() {
+        assert_eq!(
+            ran_said("repair Excel cannot open the file\r\n"),
+            Err(Verdict::Repair)
+        );
+    }
+
+    /// Anything else is no answer, carrying what was printed, rather than a
+    /// guess at what it meant: a run line the script never prints, none at
+    /// all, a step Excel would not take, and a verdict line no backend prints.
+    #[test]
+    fn output_that_is_neither_is_no_answer_and_carries_the_text() {
+        for (said, quoted) in [
+            ("clean a.xlsm\nran old\r\n", "ran old"),
+            ("clean a.xlsm\r\n", "about the run: "),
+            (
+                "clean a.xlsm\nunanswered Add method of Sheets class failed\r\n",
+                "Add method of Sheets class failed",
+            ),
+            ("Exception calling Open\r\n", "Exception calling Open"),
+        ] {
+            let Err(Verdict::Unavailable(why)) = ran_said(said) else {
+                panic!("{said:?} is not an answer")
+            };
+            assert!(why.contains(quoted), "{why}");
+        }
+    }
+
+    /// The name is written into the formula inside a PowerShell string with
+    /// no interpolation, and a quote in it, of any of the four kinds
+    /// PowerShell takes for one, is doubled so that it cannot end the
+    /// string. `ran` lets only a plain name through, so this is the second
+    /// fence, not the first.
+    #[test]
+    fn the_function_is_written_into_a_single_quoted_formula() {
+        assert!(running("Probe").contains("$cell.Formula = '=Probe()'"));
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            let doubled = format!("'=a{quote}{quote}b()'");
+            assert!(running(&format!("a{quote}b")).contains(&doubled), "{quote}");
+        }
     }
 }

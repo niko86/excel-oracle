@@ -45,6 +45,10 @@ We decided on the formula.
   *Disable Macros*.
 - Only a plain name (letters, digits and underscores, from a letter) can be asked for,
   because it is written into a formula and a script.
-- Windows is not built (niko86/vbasplice#35). It may well be able to use
-  `Application.Run`, since nothing there is driven through the screen, and it
-  is decided when it is proved.
+- Windows asks through a cell too (niko86/vbasplice#35), added and written
+  through COM. `Application.Run` would return the value directly, but an
+  error raised under it may open the same modal window in an Excel nobody can
+  see. A cell's error value comes through COM as an integer, so whether the
+  function failed is read from that, and `Failed` carries what the cell
+  shows. Nothing presses *Enable Macros*. Whether that holds is proved on
+  Windows in niko86/vbasplice#46.
