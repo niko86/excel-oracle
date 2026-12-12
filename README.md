@@ -64,9 +64,9 @@ asks and why.
   wrong one. Export it: a variable set on a line of its own never reaches the
   test process, so `require` would be off and the skips would look like verdicts.
 - **`EXCEL_ORACLE_TRACE`.** Set to anything, it prints what Excel was seen to
-  do. Start here when a case times out. When the trace isn't enough,
-  `prototype/snap.applescript` on the `prototype/ran-mac` branch prints every
-  window Excel has up: its title, its kind, its text and its buttons.
+  do. Start here when a case times out. On the Mac that is every look that
+  differed from the one before: each window Excel had up, its title, its
+  kind, its words and its buttons.
 - **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
   names a directory of packages saved by hand:
   - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;
