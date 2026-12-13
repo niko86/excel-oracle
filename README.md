@@ -50,9 +50,10 @@ showed)`. A package Excel will not open clean answers its `Verdict`, and the
 function is not run. `asked_ran` puts it under the same skip-or-require policy
 as `asked`. On both platforms it writes `=function()` into a cell of a sheet
 it adds. On Windows nothing presses *Enable Macros*, because Excel opened
-through COM is documented to run macros without asking. That, and what
-Windows does with a project that will not load, have not yet been seen
-(niko86/vbasplice#46). `docs/adr/0002-ran-asks-through-a-cell.md` says how it
+through COM is documented to run macros without asking
+(niko86/vbasplice#46). A project that will not load answers `Failed` with
+Visual Basic's words on the Mac and with `#NAME?` on Windows, where only the
+cell is read (#6). `docs/adr/0002-ran-asks-through-a-cell.md` says how it
 asks and why.
 
 ## The variables

@@ -239,6 +239,11 @@ fn a_package_with_macros_opens_clean() {
 /// niko86/vbasplice#36: a package that opens clean but whose module Visual
 /// Basic cannot load answers `Failed` with what Visual Basic said, rather
 /// than leaving Excel stuck behind its dialog.
+///
+/// That is the Mac, which reads the dialog. Windows reads only the cell
+/// (ADR-0002), and a function in a module that never loaded is one Excel
+/// cannot find, so there the failure is `#NAME?` (#6, seen on Excel
+/// 16.0.20527.20194).
 #[test]
 #[ignore = "drives Excel"]
 fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
@@ -252,22 +257,25 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
     let Ok(Ran::Failed(why)) = &said else {
         panic!("a module that will not load is a failure: {said:?}")
     };
-    assert!(
-        why.contains("loading"),
-        "Visual Basic's words are kept: {why}"
-    );
+    if cfg!(target_os = "windows") {
+        assert_eq!(why, "#NAME?", "the cell says the function is not there");
+    } else {
+        assert!(
+            why.contains("loading"),
+            "Visual Basic's words are kept: {why}"
+        );
+    }
 }
 
 /// niko86/vbasplice#35, beside the Mac's: the questions the cases above ask
 /// of [`PACKAGES`], asked of Windows' Excel through COM, each answer printed
 /// on a line of its own for the record niko86/vbasplice#46 keeps.
 ///
-/// Two things are not known on Windows, so this asserts neither and prints
-/// both. Nothing presses *Enable Macros* there, so `returns-old.xlsm`
-/// answering `"old"` is what says macros ran without a prompt. And what a
-/// project that will not load comes to is whatever `fails-to-load.xlsm`
-/// answers; the Mac's case above holds Visual Basic's words to the Mac's
-/// wording. The rest are held as the Mac holds them.
+/// Two answers are printed here and held by the cases above rather than by
+/// this one. Nothing presses *Enable Macros* on Windows, so `returns-old.xlsm`
+/// answering `"old"` is what says macros ran without a prompt. And a project
+/// that will not load answers `Failed("#NAME?")` (#6), where the Mac answers
+/// Visual Basic's words. The rest are held as the Mac holds them.
 ///
 /// ```text
 /// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture on_windows

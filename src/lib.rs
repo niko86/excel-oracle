@@ -92,8 +92,10 @@ pub enum Ran {
     /// The function did not run to a value, and this is what Excel showed
     /// instead: the cell's error value, such as `#VALUE!` for an
     /// error raised inside the function or `#NAME?` for one Excel cannot find
-    /// or was not allowed to run. A finding about the package, not a fault in
-    /// the oracle.
+    /// or was not allowed to run. A module Visual Basic cannot load gives
+    /// Visual Basic's own words on the Mac, which reads its dialog, and
+    /// `#NAME?` on Windows, which reads only the cell. A finding about the
+    /// package, not a fault in the oracle.
     Failed(String),
 }
 
