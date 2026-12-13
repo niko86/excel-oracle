@@ -52,3 +52,8 @@ We decided on the formula.
   function failed is read from that, and `Failed` carries what the cell
   shows. Nothing presses *Enable Macros*. Whether that holds is proved on
   Windows in niko86/vbasplice#46.
+- On Windows a module Visual Basic cannot load answers `Ran::Failed("#NAME?")`,
+  not Visual Basic's words: the cell is all the COM backend reads, and a
+  function in a module that never loaded is one Excel cannot find (#6, seen on
+  Excel 16.0.20527.20194). Reading the load error there, as the Mac does, was
+  left: what the dialog says on Windows was not recorded.
