@@ -3,7 +3,7 @@
 //!
 //! Almost nothing the Mac has to do applies. Excel is not launched by the
 //! document and is never asked to show anything, so there is no window to
-//! wait for, no dialog to dismiss, no screen to read and no Accessibility
+//! wait for, no verdict to read off the screen and no Accessibility
 //! permission to hold. With `DisplayAlerts` off Excel does not silently repair
 //! a package and does not log having done so — it refuses: `Workbooks.Open`
 //! throws, and no workbook appears. That is the whole signal, and four runs of
@@ -44,25 +44,88 @@
 //! machine ran all twenty-two on 2026-09-14 serialised and then again in
 //! parallel, to the same verdicts. The Mac's `--test-threads=1` is a real
 //! constraint there and habit here.
+//!
+//! ## The guard
+//!
+//! Not asking Excel to show anything is not the same as Excel showing
+//! nothing. A module Visual Basic cannot load stops the load behind Visual
+//! Basic's own prompt, which `DisplayAlerts` does not reach because it is not
+//! Excel's: *An error occurred while loading 'Module1'. Do you want to
+//! continue loading the project?*, titled *Microsoft Visual Basic for
+//! Applications*, with *Yes*, *No* and *Help*. It came up on every open of
+//! `fails-to-load.xlsm`, once a case, in an Excel nobody could see, and the
+//! COM call that opened the package waited behind it until the owner pressed
+//! *Yes* by hand (#8, recorded on Excel 16.0.20527.20194 on 2026-12-14).
+//!
+//! So while PowerShell drives Excel, a thread here looks at the windows of
+//! Excel's process four times a second (the [`Guard`]). Each case's guard
+//! looks only at its own Excel, so cases can still run alongside each other.
+//! As on the Mac, the looking is one thing and the deciding another:
+//! [`look`](screen::look) reads each window's title, class, words and
+//! buttons, and [`guarding`] decides, given one window and nothing else, so
+//! the rule is tested on every platform.
+//!
+//! - Visual Basic's load failure is answered *Yes*, the button pressed by hand
+//!   in #8, which let the run go on to the same `#NAME?` in the cell. It is
+//!   pressed by its control id, which a message box keeps in every language,
+//!   and recognised by its words, which it does not; so an Excel in another
+//!   language falls to the next rule. Its words are kept, and are what
+//!   [`ran`](crate::ran) answers, as on the Mac.
+//! - Any other window left up for [`LEFT_UP`] is one nobody is there to
+//!   answer. Nothing is pressed on a guess: Excel is ended, which frees the
+//!   COM call waiting on it, and the answer is [`Verdict::Unavailable`] with
+//!   the window's title and words, so the run goes on and says plainly what
+//!   stopped it.
+//!
+//! *No* has not been tried here. The Mac presses it, and Excel there then
+//! offers to repair the workbook; whatever Windows does after it has not been
+//! seen, and *Yes* has.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::{
-    CONTROL, Protection, Ran, Verdict, Where, answered_clean, protections, ran_from, read, tracing,
+    CONTROL, Protection, Ran, Verdict, WILL_NOT_LOAD_SAYS, Where, answered_clean, load_failure,
+    protections, ran_from, read, tracing,
 };
+
+/// How long a window may stay up before the [`Guard`] takes it for one
+/// nobody is there to answer. Visual Basic's prompt in #8 was up from the
+/// moment the package began to load, so this is not a wait for Excel to
+/// finish something; it is room for a window that comes and goes by itself.
+const LEFT_UP: Duration = Duration::from_secs(10);
+
+/// How often the [`Guard`] looks.
+const EVERY: Duration = Duration::from_millis(250);
+
+/// The control id of a message box's *Yes*, the same in every language.
+const IDYES: i32 = 6;
+
+/// The class of Excel's own top-level windows, the application's and each
+/// workbook's. They are Excel at work, not something asking, so the guard
+/// never takes one for a prompt.
+const EXCEL_WINDOW: &str = "XLMAIN";
 
 pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
     match said_by(at, package, "") {
         Err(verdict) => verdict,
-        Ok(said) => read(said.trim()),
+        Ok((said, _)) => read(said.trim()),
     }
 }
 
 /// Run [`asking`]'s script over the control and `package`, with `then` run
 /// while the package is open, and give back everything it printed: the
-/// verdict's line first, and whatever `then` added after it.
-fn said_by(at: &Where, package: &Path, then: &str) -> Result<String, Verdict> {
+/// verdict's line first, and whatever `then` added after it. With it comes
+/// what Visual Basic said about a project it could not load, when the
+/// [`Guard`] answered that.
+fn said_by(at: &Where, package: &Path, then: &str) -> Result<(String, Option<String>), Verdict> {
     // Before Excel is troubled at all. A package that cannot be read is a
     // fault in the harness rather than a verdict about a package, and it is
     // exactly the confusion the control exists to prevent — caught here more
@@ -80,8 +143,14 @@ fn said_by(at: &Where, package: &Path, then: &str) -> Result<String, Verdict> {
         Verdict::Unavailable(format!("the control package could not be written: {why}"))
     })?;
 
-    powershell(&asking(at, control.path(), package, then))
-        .map_err(|why| Verdict::Unavailable(format!("could not ask Excel: {why}")))
+    let asked = powershell(&asking(at, control.path(), package, then))
+        .map_err(|why| Verdict::Unavailable(format!("could not ask Excel: {why}")))?;
+    if let Some(window) = asked.guarded.ended {
+        return Err(Verdict::Unavailable(format!(
+            "Excel stopped behind a window nobody was there to answer, so it was ended: {window}"
+        )));
+    }
+    Ok((asked.said, asked.guarded.would_not_load))
 }
 
 /// [`protection`](crate::protection) on Windows: the same script as [`opened_by`]'s, the control
@@ -107,7 +176,7 @@ pub(crate) fn protection_by(
             }}"#,
         listed = listed.join(", ")
     );
-    let said = said_by(at, package, &then)?;
+    let (said, _) = said_by(at, package, &then)?;
     let (verdict, rest) = said.trim().split_once('\n').unwrap_or((said.trim(), ""));
     answered_clean(read(verdict.trim()), || protections(rest, cells))
 }
@@ -119,6 +188,11 @@ pub(crate) fn protection_by(
 /// `then` is more PowerShell, run while the package is open: it may add lines
 /// to `$said` after the verdict's, which is how a question asked of the open
 /// workbook gets its answer out.
+///
+/// Before any of that it prints `excel` and the handle of Excel's window, on
+/// a line of its own and at once, so that [`powershell`] can set the
+/// [`Guard`] over Excel's process while the script is still running. It is
+/// inside the `try`, so an Excel that will not say is still quit.
 fn asking(at: &Where, control: &Path, package: &Path, then: &str) -> String {
     format!(
         r#"$ErrorActionPreference = 'Stop'
@@ -133,6 +207,7 @@ $excel.DisplayAlerts = $false
 $excel.AskToUpdateLinks = $false
 $said = ''
 try {{
+    [Console]::Out.WriteLine("excel $($excel.Hwnd)")
     $control = $null
     try {{ $control = $excel.Workbooks.Open('{control}') }} catch {{ }}
     if (-not $control) {{
@@ -186,12 +261,25 @@ fn single_quoted_text(text: &str) -> String {
     quoted
 }
 
-/// Run a PowerShell script and give back what it printed.
+/// What a script printed, and what the [`Guard`] did while it ran.
+struct Asked {
+    said: String,
+    guarded: Guarded,
+}
+
+/// Run a PowerShell script and give back what it printed, with the
+/// [`Guard`] over Excel from the moment the script says which Excel it
+/// started until the script is done.
 ///
 /// `-NoProfile` because a profile is the machine's and not the suite's, and
 /// one that prints would be read as the answer.
-fn powershell(script: &str) -> Result<String, String> {
-    let out = Command::new("powershell")
+///
+/// The first line is read as it comes, which is why the output is a pipe
+/// read here rather than collected at the end. Everything is read as bytes
+/// and made text after, as before, so a message in the console's code page
+/// is kept rather than refused.
+fn powershell(script: &str) -> Result<Asked, String> {
+    let mut child = Command::new("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -199,12 +287,428 @@ fn powershell(script: &str) -> Result<String, String> {
             "-Command",
             script,
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| format!("could not run powershell: {err}"))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    let mut errors = child.stderr.take().expect("stderr is piped");
+    let errors = thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = errors.read_to_end(&mut said);
+        said
+    });
+    let mut out = BufReader::new(child.stdout.take().expect("stdout is piped"));
+
+    let mut first = Vec::new();
+    let read_first = out.read_until(b'\n', &mut first);
+    let excel = excel_window(&String::from_utf8_lossy(&first));
+    let guard = match excel.map(|window| (window, screen::process_of(window))) {
+        Some((_, Some(excel))) => Some(Guard::over(excel)),
+        Some((window, None)) => {
+            if tracing() {
+                eprintln!("oracle: no process has Excel's window {window}, so nothing guards it");
+            }
+            None
+        }
+        None => None,
+    };
+    let mut said = match excel {
+        Some(_) => Vec::new(),
+        None => first,
+    };
+    let read_rest = out.read_to_end(&mut said);
+    let status = child.wait();
+    let guarded = guard.map(Guard::stood_down).unwrap_or_default();
+    let errors = errors.join().unwrap_or_default();
+
+    // What the guard did comes first: the window it ended Excel over is the
+    // reason for whatever the script then made of losing Excel.
+    if guarded.ended.is_some() {
+        return Ok(Asked {
+            said: String::from_utf8_lossy(&said).into_owned(),
+            guarded,
+        });
     }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    read_first
+        .and(read_rest)
+        .map_err(|err| format!("could not read what powershell printed: {err}"))?;
+    let status = status.map_err(|err| format!("powershell did not finish: {err}"))?;
+    if !status.success() {
+        return Err(String::from_utf8_lossy(&errors).trim().to_owned());
+    }
+    Ok(Asked {
+        said: String::from_utf8_lossy(&said).into_owned(),
+        guarded,
+    })
+}
+
+/// The handle of Excel's window, from the line [`asking`]'s script prints
+/// first, or nothing when that line is not it: Excel never started, and the
+/// line is the verdict's.
+fn excel_window(line: &str) -> Option<isize> {
+    line.trim().strip_prefix("excel ")?.trim().parse().ok()
+}
+
+/// One of Excel's windows, as a look found it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Window {
+    handle: isize,
+    /// Its title, empty where it has none.
+    title: String,
+    /// Its window class: `#32770` for a dialog, [`EXCEL_WINDOW`] for Excel's
+    /// own.
+    class: String,
+    /// The text of everything in it that is not a button, in order.
+    words: Vec<String>,
+    buttons: Vec<Button>,
+}
+
+/// A button in a [`Window`]: its control id and its label, with the `&`
+/// that marks its access key.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Button {
+    handle: isize,
+    id: i32,
+    label: String,
+}
+
+impl Window {
+    /// Its words as one line, each run of spaces and line ends made one
+    /// space, since what Excel answers is read a line at a time.
+    fn said(&self) -> String {
+        self.words
+            .iter()
+            .flat_map(|words| words.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn says(&self, phrase: &str) -> bool {
+        self.said().to_lowercase().contains(&phrase.to_lowercase())
+    }
+}
+
+impl fmt::Display for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let buttons: Vec<String> = self
+            .buttons
+            .iter()
+            .map(|button| button.label.replace('&', ""))
+            .collect();
+        write!(
+            f,
+            "'{}' ({}) saying \"{}\" with [{}]",
+            self.title,
+            self.class,
+            self.said(),
+            buttons.join(", ")
+        )
+    }
+}
+
+/// What the [`Guard`] does about one window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Next {
+    /// Nothing yet.
+    Wait,
+    /// Press this button, and keep what the window said.
+    Press(Button, String),
+    /// End Excel: this window will not go, and nobody is there to answer it.
+    End,
+}
+
+/// The rule for a window the [`Guard`] has seen, given how long it has been
+/// up and whether it has been pressed already.
+///
+/// Visual Basic's load failure is answered *Yes*, once; any other window,
+/// and that one if pressing did not take it away, is waited on for
+/// [`LEFT_UP`] and then ended. Excel's own windows are left.
+fn guarding(window: &Window, up_for: Duration, pressed: bool) -> Next {
+    if window.class == EXCEL_WINDOW {
+        return Next::Wait;
+    }
+    if !pressed && window.says(WILL_NOT_LOAD_SAYS) {
+        if let Some(yes) = window.buttons.iter().find(|button| button.id == IDYES) {
+            return Next::Press(yes.clone(), window.said());
+        }
+    }
+    match up_for >= LEFT_UP {
+        true => Next::End,
+        false => Next::Wait,
+    }
+}
+
+/// What the [`Guard`] did, once it stood down.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Guarded {
+    /// What Visual Basic said about a project it could not load, when it
+    /// said so and was answered.
+    would_not_load: Option<String>,
+    /// The window Excel was ended over, described.
+    ended: Option<String>,
+}
+
+/// Looks at the windows of Excel's process while the script runs, and acts
+/// on each by [`guarding`]: the one rule for every window, from the moment
+/// it is first seen.
+///
+/// Only Excel's. PowerShell's own process is not looked at: a console
+/// window Windows puts down to it would be taken for a prompt and the run
+/// ended for nothing.
+struct Guard {
+    done: Arc<AtomicBool>,
+    looking: JoinHandle<Guarded>,
+}
+
+impl Guard {
+    /// Start looking at the windows of the Excel that is process `excel`.
+    fn over(excel: u32) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let looking = {
+            let done = Arc::clone(&done);
+            thread::spawn(move || guard(excel, &done))
+        };
+        Guard { done, looking }
+    }
+
+    /// Stop looking, and say what was done.
+    fn stood_down(self) -> Guarded {
+        self.done.store(true, Ordering::Relaxed);
+        self.looking.join().unwrap_or_default()
+    }
+}
+
+fn guard(excel: u32, done: &AtomicBool) -> Guarded {
+    let mut seen: HashMap<isize, Instant> = HashMap::new();
+    let mut pressed: HashSet<isize> = HashSet::new();
+    let mut guarded = Guarded::default();
+    while !done.load(Ordering::Relaxed) {
+        let look = screen::look(excel);
+        let now = Instant::now();
+        // A handle that has gone may come back as another window, which is
+        // then seen for the first time.
+        seen.retain(|handle, _| look.iter().any(|window| window.handle == *handle));
+        pressed.retain(|handle| seen.contains_key(handle));
+        for window in &look {
+            let since = *seen.entry(window.handle).or_insert_with(|| {
+                if tracing() && window.class != EXCEL_WINDOW {
+                    eprintln!("oracle: Excel showed {window}");
+                }
+                now
+            });
+            match guarding(window, now - since, pressed.contains(&window.handle)) {
+                Next::Wait => {}
+                Next::Press(button, said) => {
+                    if tracing() {
+                        eprintln!("oracle: pressed {} on {window}", button.label);
+                    }
+                    screen::press(window, &button);
+                    pressed.insert(window.handle);
+                    guarded.would_not_load = Some(said);
+                }
+                Next::End => {
+                    if tracing() {
+                        eprintln!("oracle: ended Excel, which was showing {window}");
+                    }
+                    end(excel);
+                    guarded.ended = Some(window.to_string());
+                    return guarded;
+                }
+            }
+        }
+        thread::sleep(EVERY);
+    }
+    guarded
+}
+
+/// End the Excel the [`Guard`] watches, which frees the COM call waiting on
+/// it: the script then goes on to quit an Excel that is gone, and says so.
+fn end(excel: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/PID", &excel.to_string()])
+        .output();
+}
+
+/// Windows' own reading of its windows, through `user32`. The looking and
+/// the pressing are here; what a look means is [`guarding`]'s, which needs
+/// none of this.
+#[cfg(target_os = "windows")]
+mod screen {
+    use super::{Button, Window};
+
+    type Hwnd = isize;
+    type Each = unsafe extern "system" fn(Hwnd, isize) -> i32;
+
+    const WM_GETTEXT: u32 = 0x000D;
+    const WM_GETTEXTLENGTH: u32 = 0x000E;
+    const WM_COMMAND: u32 = 0x0111;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    /// How long a window has to say its text before it is taken to have none.
+    const ANSWER_WITHIN_MS: u32 = 500;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(each: Each, with: isize) -> i32;
+        fn EnumChildWindows(parent: Hwnd, each: Each, with: isize) -> i32;
+        fn GetWindowThreadProcessId(window: Hwnd, process: *mut u32) -> u32;
+        fn IsWindowVisible(window: Hwnd) -> i32;
+        fn GetClassNameW(window: Hwnd, name: *mut u16, room: i32) -> i32;
+        fn GetDlgCtrlID(window: Hwnd) -> i32;
+        fn SendMessageTimeoutW(
+            window: Hwnd,
+            message: u32,
+            w: usize,
+            l: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+        fn PostMessageW(window: Hwnd, message: u32, w: usize, l: isize) -> i32;
+    }
+
+    /// The process that owns `window`.
+    pub(super) fn process_of(window: Hwnd) -> Option<u32> {
+        let mut process = 0;
+        // SAFETY: `process` is a valid place for one u32, and an invalid
+        // handle is answered with 0, not undefined behaviour.
+        unsafe { GetWindowThreadProcessId(window, &mut process) };
+        (process != 0).then_some(process)
+    }
+
+    /// Every visible top-level window of process `excel`, read.
+    pub(super) fn look(excel: u32) -> Vec<Window> {
+        gathered(None)
+            .into_iter()
+            // SAFETY: any handle may be asked about; a stale one says no.
+            .filter(|&handle| unsafe { IsWindowVisible(handle) } != 0)
+            .filter(|&handle| process_of(handle) == Some(excel))
+            .map(window)
+            .collect()
+    }
+
+    /// Press `button` in `window`, as a click on it would: the dialog is told
+    /// the button was clicked. Posted, so a window that never takes it does
+    /// not hold the guard.
+    pub(super) fn press(window: &Window, button: &Button) {
+        // BN_CLICKED is 0, so the high word is empty and the low word is the
+        // button's id.
+        let w = (button.id as u16) as usize;
+        // SAFETY: posting a message holds no pointer; a stale handle fails.
+        unsafe { PostMessageW(window.handle, WM_COMMAND, w, button.handle) };
+    }
+
+    fn window(handle: Hwnd) -> Window {
+        let mut words = Vec::new();
+        let mut buttons = Vec::new();
+        for child in gathered(Some(handle)) {
+            let text = text_of(child);
+            if text.trim().is_empty() {
+                continue;
+            }
+            match class_of(child).as_str() {
+                "Button" => buttons.push(Button {
+                    handle: child,
+                    // SAFETY: any handle may be asked about.
+                    id: unsafe { GetDlgCtrlID(child) },
+                    label: text,
+                }),
+                _ => words.push(text),
+            }
+        }
+        Window {
+            handle,
+            title: text_of(handle),
+            class: class_of(handle),
+            words,
+            buttons,
+        }
+    }
+
+    /// The top-level windows, or the windows within `parent`.
+    fn gathered(parent: Option<Hwnd>) -> Vec<Hwnd> {
+        unsafe extern "system" fn each(handle: Hwnd, into: isize) -> i32 {
+            // SAFETY: `into` is the `Vec` below, alive for the whole
+            // enumeration and touched by nothing else meanwhile.
+            unsafe { (*(into as *mut Vec<Hwnd>)).push(handle) };
+            1
+        }
+        let mut handles: Vec<Hwnd> = Vec::new();
+        let into = &mut handles as *mut Vec<Hwnd> as isize;
+        // SAFETY: `each` matches the callback's signature and only pushes
+        // onto `handles`, which outlives the call.
+        unsafe {
+            match parent {
+                None => EnumWindows(each, into),
+                Some(parent) => EnumChildWindows(parent, each, into),
+            }
+        };
+        handles
+    }
+
+    fn class_of(handle: Hwnd) -> String {
+        let mut name = [0u16; 256];
+        // SAFETY: the buffer's room is what is passed.
+        let n = unsafe { GetClassNameW(handle, name.as_mut_ptr(), name.len() as i32) };
+        String::from_utf16_lossy(&name[..n.max(0) as usize])
+    }
+
+    /// A window's text, asked of the window itself so that a control in
+    /// another process answers, and given up on if it does not answer soon.
+    fn text_of(handle: Hwnd) -> String {
+        let mut length = 0usize;
+        // SAFETY: `length` is a valid place for the result.
+        let asked = unsafe {
+            SendMessageTimeoutW(
+                handle,
+                WM_GETTEXTLENGTH,
+                0,
+                0,
+                SMTO_ABORTIFHUNG,
+                ANSWER_WITHIN_MS,
+                &mut length,
+            )
+        };
+        if asked == 0 || length == 0 {
+            return String::new();
+        }
+        let mut text = vec![0u16; length + 1];
+        let mut copied = 0usize;
+        // SAFETY: the buffer holds `length + 1` units, which is what is
+        // passed as its room; Windows copies at most that, with the nul.
+        let asked = unsafe {
+            SendMessageTimeoutW(
+                handle,
+                WM_GETTEXT,
+                text.len(),
+                text.as_mut_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                ANSWER_WITHIN_MS,
+                &mut copied,
+            )
+        };
+        if asked == 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&text[..copied.min(length)])
+    }
+}
+
+/// No windows to read off Windows: this is compiled everywhere so that it
+/// is checked everywhere, and only ever run there.
+#[cfg(not(target_os = "windows"))]
+mod screen {
+    use super::{Button, Window};
+
+    pub(super) fn process_of(_window: isize) -> Option<u32> {
+        None
+    }
+
+    pub(super) fn look(_excel: u32) -> Vec<Window> {
+        Vec::new()
+    }
+
+    pub(super) fn press(_window: &Window, _button: &Button) {}
 }
 
 /// [`ran`](crate::ran) on Windows: the package opened as
@@ -219,15 +723,19 @@ fn powershell(script: &str) -> Result<String, String> {
 ///
 /// Nothing presses *Enable Macros*. Microsoft documents that a workbook
 /// opened through automation runs its macros without asking
-/// (`AutomationSecurity`), but that has not been seen here, and neither has
-/// what Windows does with a project that will not load; so whatever the
-/// cell says is the answer, and niko86/vbasplice#46 settles both.
+/// (`AutomationSecurity`), and `returns-old.xlsm` answering `"old"` on
+/// Windows is what says it does (niko86/vbasplice#46).
+///
+/// A project Visual Basic cannot load is the one thing read from anywhere but
+/// the cell: the [`Guard`] answers Visual Basic's prompt, and its words are
+/// the answer, as on the Mac. The cell would say `#NAME?`, a function Excel
+/// cannot find, which is true and says less (#6, #8).
 pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
-    let said = said_by(at, package, &running(function))?;
+    let (said, would_not_load) = said_by(at, package, &running(function))?;
     if tracing() {
         eprintln!("oracle: {function} said {said:?}");
     }
-    ran_said(&said)
+    ran_said(&said, would_not_load.as_deref())
 }
 
 /// The PowerShell [`ran_by`] runs while the package is open: add a sheet,
@@ -268,10 +776,17 @@ fn running(function: &str) -> String {
 /// first, and only after a clean open the run's line, which [`ran_from`]
 /// reads as it does the Mac's. Only the line's end is taken off the value,
 /// so a value that ends in a space keeps it.
-fn ran_said(said: &str) -> Result<Ran, Verdict> {
+///
+/// After a clean open, what Visual Basic said about a project it could not
+/// load is the answer in place of the run's line, without the question it
+/// asked, as [`load_failure`] keeps it on the Mac.
+fn ran_said(said: &str, would_not_load: Option<&str>) -> Result<Ran, Verdict> {
     let said = said.trim_end_matches(['\r', '\n']);
     let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
-    answered_clean(read(verdict.trim()), || ran_from(rest))
+    answered_clean(read(verdict.trim()), || match would_not_load {
+        Some(words) => Ok(Ran::Failed(load_failure(words))),
+        None => ran_from(rest),
+    })
 }
 
 /// The control package, written where Excel can open it, and taken away
@@ -321,16 +836,16 @@ mod tests {
     #[test]
     fn a_clean_open_answers_what_the_function_did() {
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nreturned old\r\n"),
+            ran_said("clean returns-old.xlsm\nreturned old\r\n", None),
             Ok(Ran::Returned("old".to_owned()))
         );
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nreturned two words \r\n"),
+            ran_said("clean returns-old.xlsm\nreturned two words \r\n", None),
             Ok(Ran::Returned("two words ".to_owned())),
             "only the line's end is taken off the value"
         );
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nfailed #NAME?\r\n"),
+            ran_said("clean returns-old.xlsm\nfailed #NAME?\r\n", None),
             Ok(Ran::Failed("#NAME?".to_owned()))
         );
     }
@@ -340,7 +855,7 @@ mod tests {
     #[test]
     fn a_package_that_needed_repair_answers_repair() {
         assert_eq!(
-            ran_said("repair Excel cannot open the file\r\n"),
+            ran_said("repair Excel cannot open the file\r\n", None),
             Err(Verdict::Repair)
         );
     }
@@ -359,11 +874,158 @@ mod tests {
             ),
             ("Exception calling Open\r\n", "Exception calling Open"),
         ] {
-            let Err(Verdict::Unavailable(why)) = ran_said(said) else {
+            let Err(Verdict::Unavailable(why)) = ran_said(said, None) else {
                 panic!("{said:?} is not an answer")
             };
             assert!(why.contains(quoted), "{why}");
         }
+    }
+
+    /// After a clean open, what Visual Basic said about a project it could
+    /// not load is the answer, without the question, whatever the cell said;
+    /// short of a clean open the verdict still is.
+    #[test]
+    fn a_project_that_would_not_load_answers_what_visual_basic_said() {
+        assert_eq!(
+            ran_said(
+                "clean fails-to-load.xlsm\nfailed #NAME?\r\n",
+                Some(WILL_NOT_LOAD_WORDS)
+            ),
+            Ok(Ran::Failed(
+                "An error occurred while loading 'Module1'.".to_owned()
+            ))
+        );
+        assert_eq!(
+            ran_said(
+                "repair Excel cannot open the file\r\n",
+                Some(WILL_NOT_LOAD_WORDS)
+            ),
+            Err(Verdict::Repair)
+        );
+    }
+
+    /// What Visual Basic's prompt said on Windows in #8, as one line.
+    const WILL_NOT_LOAD_WORDS: &str =
+        "An error occurred while loading 'Module1'. Do you want to continue loading the project?";
+
+    /// Visual Basic's prompt as #8 recorded it, its words over two lines as a
+    /// message box may hold them.
+    fn will_not_load() -> Window {
+        Window {
+            handle: 7,
+            title: "Microsoft Visual Basic for Applications".to_owned(),
+            class: "#32770".to_owned(),
+            words: vec![
+                "An error occurred while loading 'Module1'.\r\n\r\nDo you want to continue \
+                 loading the project?"
+                    .to_owned(),
+            ],
+            buttons: vec![button(6, "&Yes"), button(7, "&No"), button(9, "Help")],
+        }
+    }
+
+    fn button(id: i32, label: &str) -> Button {
+        Button {
+            handle: 100 + id as isize,
+            id,
+            label: label.to_owned(),
+        }
+    }
+
+    /// Visual Basic's load failure is answered *Yes*, found by its control
+    /// id, and its words are kept as one line.
+    #[test]
+    fn visual_basics_load_failure_is_answered_yes_and_its_words_kept() {
+        assert_eq!(
+            guarding(&will_not_load(), Duration::ZERO, false),
+            Next::Press(button(6, "&Yes"), WILL_NOT_LOAD_WORDS.to_owned())
+        );
+    }
+
+    /// *Yes* is found by its id and never by its label, which is in Excel's
+    /// language.
+    #[test]
+    fn yes_is_the_button_whose_id_is_yes_whatever_it_is_labelled() {
+        let mut prompt = will_not_load();
+        prompt.buttons = vec![button(7, "&Yes"), button(6, "&Ja")];
+        assert_eq!(
+            guarding(&prompt, Duration::ZERO, false),
+            Next::Press(button(6, "&Ja"), WILL_NOT_LOAD_WORDS.to_owned())
+        );
+    }
+
+    /// A window the rule does not know is never pressed. It is left for
+    /// [`LEFT_UP`] and then Excel is ended; so is the load failure when
+    /// pressing *Yes* did not take it away, and when it has no *Yes*, and
+    /// when its words are in a language the rule does not read.
+    #[test]
+    fn a_window_left_up_is_ended_and_never_pressed_on_a_guess() {
+        let unknown = Window {
+            handle: 8,
+            title: "Microsoft Excel".to_owned(),
+            class: "#32770".to_owned(),
+            words: vec!["Something nobody has seen.".to_owned()],
+            buttons: vec![button(1, "OK"), button(2, "Cancel")],
+        };
+        let mut no_yes = will_not_load();
+        no_yes.buttons.retain(|button| button.id != IDYES);
+        let mut elsewhere = will_not_load();
+        elsewhere.words = vec!["Beim Laden von 'Module1' ist ein Fehler aufgetreten.".to_owned()];
+        for (window, pressed) in [
+            (&unknown, false),
+            (&will_not_load(), true),
+            (&no_yes, false),
+            (&elsewhere, false),
+        ] {
+            assert_eq!(
+                guarding(window, Duration::ZERO, pressed),
+                Next::Wait,
+                "{window}"
+            );
+            assert_eq!(
+                guarding(window, LEFT_UP - EVERY, pressed),
+                Next::Wait,
+                "{window}"
+            );
+            assert_eq!(guarding(window, LEFT_UP, pressed), Next::End, "{window}");
+        }
+    }
+
+    /// Excel's own windows are Excel at work, and are never ended over
+    /// however long they are up.
+    #[test]
+    fn excels_own_windows_are_left() {
+        let excel = Window {
+            handle: 9,
+            title: "Book1 - Excel".to_owned(),
+            class: EXCEL_WINDOW.to_owned(),
+            ..Window::default()
+        };
+        assert_eq!(guarding(&excel, LEFT_UP * 10, false), Next::Wait);
+    }
+
+    /// A window ended over is described by its title, class, words and
+    /// buttons, which is what the answer then carries.
+    #[test]
+    fn a_window_is_described_by_its_title_class_words_and_buttons() {
+        assert_eq!(
+            will_not_load().to_string(),
+            format!(
+                "'Microsoft Visual Basic for Applications' (#32770) saying \
+                 \"{WILL_NOT_LOAD_WORDS}\" with [Yes, No, Help]"
+            )
+        );
+    }
+
+    /// The script's first line is Excel's window when Excel started, and
+    /// otherwise it is the verdict's line and no window.
+    #[test]
+    fn the_first_line_names_excels_window_or_is_the_verdict() {
+        assert_eq!(excel_window("excel 1312\r\n"), Some(1312));
+        assert_eq!(excel_window("excel -2147\r\n"), Some(-2147));
+        assert_eq!(excel_window("unavailable Excel is not installed\r\n"), None);
+        assert_eq!(excel_window("excel \r\n"), None);
+        assert_eq!(excel_window(""), None);
     }
 
     /// The name is written into the formula inside a PowerShell string with

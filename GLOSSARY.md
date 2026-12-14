@@ -29,3 +29,10 @@ _Avoid_: snapshot, poll, scrape
 The wait, on the Mac, for a package to open: look after look until one
 settles the verdict or the time runs out.
 _Avoid_: poller, monitor, listener
+
+**Guard**:
+On Windows, the looks taken at Excel's windows while COM waits on it. It
+answers Visual Basic's prompt about a project that will not load, and ends
+Excel behind any other window left up, so that nothing waits for a person.
+It decides no verdict.
+_Avoid_: watchdog, watcher (the Mac's wait for a verdict)

@@ -2,7 +2,9 @@
 # job on one platform, because that is all the suite needs: the cases that
 # drive Excel are ignored, and run by hand on a machine with Excel. Both real
 # backends are compiled on every platform, so this job typechecks and lints
-# the Mac and Windows backends it cannot run.
+# the Mac and Windows backends it cannot run, and the Windows backend's own
+# reading of its windows, which is compiled only for Windows, is linted
+# against that target as well.
 name: test
 
 on:
@@ -27,12 +29,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo fmt --check
 
       - run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Checked, never linked, so no Windows linker is needed.
+      - run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 
       - run: cargo test --locked
 

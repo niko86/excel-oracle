@@ -52,9 +52,11 @@ as `asked`. On both platforms it writes `=function()` into a cell of a sheet
 it adds. On Windows nothing presses *Enable Macros*, because Excel opened
 through COM is documented to run macros without asking
 (niko86/vbasplice#46). A project that will not load answers `Failed` with
-Visual Basic's words on the Mac and with `#NAME?` on Windows, where only the
-cell is read (#6). `docs/adr/0002-ran-asks-through-a-cell.md` says how it
-asks and why.
+Visual Basic's words on both platforms. On Windows a guard watches
+Excel's windows while COM drives it. It answers Visual Basic's prompt *Yes*,
+and ends Excel behind any other window left up for ten seconds, which answers
+`Unavailable` with that window's words rather than waiting for someone (#8).
+`docs/adr/0002-ran-asks-through-a-cell.md` says how it asks and why.
 
 ## The variables
 
@@ -67,7 +69,8 @@ asks and why.
 - **`EXCEL_ORACLE_TRACE`.** Set to anything, it prints what Excel was seen to
   do. Start here when a case times out. On the Mac that is every look that
   differed from the one before: each window Excel had up, its title, its
-  kind, its words and its buttons.
+  kind, its words and its buttons. On Windows it is each window Excel put up,
+  and what the guard did about it.
 - **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
   names a directory of packages saved by hand:
   - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;

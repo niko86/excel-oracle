@@ -93,9 +93,9 @@ pub enum Ran {
     /// instead: the cell's error value, such as `#VALUE!` for an
     /// error raised inside the function or `#NAME?` for one Excel cannot find
     /// or was not allowed to run. A module Visual Basic cannot load gives
-    /// Visual Basic's own words on the Mac, which reads its dialog, and
-    /// `#NAME?` on Windows, which reads only the cell. A finding about the
-    /// package, not a fault in the oracle.
+    /// Visual Basic's own words, on both platforms: each backend reads the
+    /// prompt Visual Basic puts up, answers it, and keeps what it said. A
+    /// finding about the package, not a fault in the oracle.
     Failed(String),
 }
 
@@ -222,6 +222,27 @@ fn ran_from(said: &str) -> Result<Ran, String> {
         _ => Err(format!(
             "the oracle script said something unexpected about the run: {said}"
         )),
+    }
+}
+
+/// What Visual Basic's dialog about a module it cannot load holds: *An error
+/// occurred while loading 'Module1'. Do you want to continue loading the
+/// project?* The same words on the Mac and on Windows (#8).
+const WILL_NOT_LOAD_SAYS: &str = "error occurred while loading";
+
+/// What Visual Basic said about a project it could not load, without the
+/// question it asked: "An error occurred while loading 'Module1'." and not
+/// "Do you want to continue loading the project?", which was answered.
+fn load_failure(said: &str) -> String {
+    match said.split_once(" Do you want") {
+        Some((before, after)) => {
+            let repaired = after.split_once("; ").map_or("", |(_, rest)| rest);
+            match repaired {
+                "" => before.to_owned(),
+                _ => format!("{before} {repaired}"),
+            }
+        }
+        None => said.to_owned(),
     }
 }
 
@@ -551,5 +572,25 @@ mod tests {
         let names = |needle: &[u8]| CONTROL.windows(needle.len()).any(|w| w == needle);
         assert!(names(b"xl/workbook.xml"));
         assert!(names(b"[Content_Types].xml"));
+    }
+
+    /// Visual Basic's words are kept and its question is dropped, since it
+    /// was answered; the repair Excel offered after is said when it was.
+    #[test]
+    fn a_load_failure_keeps_what_visual_basic_said_and_not_what_it_asked() {
+        assert_eq!(
+            load_failure(
+                "An error occurred while loading 'Module1'. Do you want to continue loading the \
+                 project?; Excel then offered to repair the workbook."
+            ),
+            "An error occurred while loading 'Module1'. Excel then offered to repair the workbook."
+        );
+        assert_eq!(
+            load_failure(
+                "An error occurred while loading 'Module1'. Do you want to continue loading the project?"
+            ),
+            "An error occurred while loading 'Module1'."
+        );
+        assert_eq!(load_failure("something else"), "something else");
     }
 }
