@@ -52,8 +52,13 @@ We decided on the formula.
   function failed is read from that, and `Failed` carries what the cell
   shows. Nothing presses *Enable Macros*. Whether that holds is proved on
   Windows in niko86/vbasplice#46.
-- On Windows a module Visual Basic cannot load answers `Ran::Failed("#NAME?")`,
-  not Visual Basic's words: the cell is all the COM backend reads, and a
+- On Windows a module Visual Basic cannot load first answered
+  `Ran::Failed("#NAME?")`: the cell was all the COM backend read, and a
   function in a module that never loaded is one Excel cannot find (#6, seen on
-  Excel 16.0.20527.20194). Reading the load error there, as the Mac does, was
-  left: what the dialog says on Windows was not recorded.
+  Excel 16.0.20527.20194). But the run only went on because someone pressed
+  *Yes* on Visual Basic's prompt, which `DisplayAlerts` does not reach. Its
+  words are the Mac's (#8). So a guard now reads Excel's windows through
+  `user32` while COM waits, presses *Yes* by its control id, and keeps the
+  words; `Ran::Failed` carries them on both platforms. Any other window left
+  up ends Excel and answers `Unavailable` with what the window said.
+  `src/windows.rs` has the rest.

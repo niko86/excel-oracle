@@ -38,7 +38,10 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::{Protection, Ran, Verdict, Where, answered_clean, protections, ran_from, tracing};
+use crate::{
+    Protection, Ran, Verdict, WILL_NOT_LOAD_SAYS, Where, answered_clean, load_failure, protections,
+    ran_from, tracing,
+};
 
 /// How long to wait for Excel to open the package. Generous, because a cold
 /// Excel took some twenty seconds to draw its first window on the Mac this
@@ -176,22 +179,6 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
     })
 }
 
-/// What Visual Basic said about a project it could not load, without the
-/// question it asked: "An error occurred while loading 'Module1'." and not
-/// "Do you want to continue loading the project?", which was answered `No`.
-fn load_failure(said: &str) -> String {
-    match said.split_once(" Do you want") {
-        Some((before, after)) => {
-            let repaired = after.split_once("; ").map_or("", |(_, rest)| rest);
-            match repaired {
-                "" => before.to_owned(),
-                _ => format!("{before} {repaired}"),
-            }
-        }
-        None => said.to_owned(),
-    }
-}
-
 /// One of Excel's windows, as a look found it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Window {
@@ -265,11 +252,6 @@ enum Dialog {
 /// some content in 'NAME'. Do you want us to try to recover as much as we
 /// can?*
 const REPAIR_OFFER: &str = "We found a problem with some content";
-
-/// What Visual Basic's dialog about a module it cannot load holds: *An error
-/// occurred while loading 'Module1'. Do you want to continue loading the
-/// project?*
-const WILL_NOT_LOAD_SAYS: &str = "error occurred while loading";
 
 /// Whether `text` holds `phrase`, whatever the case of either, and never an
 /// empty phrase. This is how AppleScript's `contains` reads, which is what
@@ -1261,25 +1243,5 @@ mod tests {
             !seen,
             "a process that only names Excel in its arguments is not Excel"
         );
-    }
-
-    /// Visual Basic's words are kept and its question is dropped, since it
-    /// was answered; the repair Excel offered after is said when it was.
-    #[test]
-    fn a_load_failure_keeps_what_visual_basic_said_and_not_what_it_asked() {
-        assert_eq!(
-            load_failure(
-                "An error occurred while loading 'Module1'. Do you want to continue loading the \
-                 project?; Excel then offered to repair the workbook."
-            ),
-            "An error occurred while loading 'Module1'. Excel then offered to repair the workbook."
-        );
-        assert_eq!(
-            load_failure(
-                "An error occurred while loading 'Module1'. Do you want to continue loading the project?"
-            ),
-            "An error occurred while loading 'Module1'."
-        );
-        assert_eq!(load_failure("something else"), "something else");
     }
 }
