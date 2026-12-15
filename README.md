@@ -77,11 +77,14 @@ and ends Excel behind any other window left up for ten seconds, which answers
   - `raises.xlsm`, whose `Probe` raises an error;
   - `needs-repair.xlsm`, the first with its worksheet's elements out of order;
   - `fails-to-load.xlsm`, a package whose module Visual Basic cannot load, such
-    as vbasplice's raw-chunk variant of the first.
-  - `shows-a-message.xlsm`, whose `Workbook_Open` calls
-    `MsgBox "The guard should end this."` and whose `Module1` holds `Probe`.
-    Asked about only on Windows, where it shows that the guard ends Excel
-    behind a window it does not know (#10).
+    as vbasplice's raw-chunk variant of the first;
+  - `shows-a-message.xlsm`, whose `ThisWorkbook` has a `Workbook_Open` that
+    shows `MsgBox "the guard should end this"`, and whose `Module1` holds
+    `Probe`. On Windows it is the window the guard does not answer, so it ends
+    Excel and the case holds that both `opened` and `ran` answer `Unavailable`
+    naming the window, with no Excel left running (#10). What the Mac does
+    with it is not yet known. It need not be saved by Excel: vbasplice's
+    fixture builder can write it with a purged project.
 
   Excel writes its user's name into what it saves, so keep the directory
   outside every repository. Unset, those cases skip.
@@ -97,7 +100,8 @@ printed, and the skip and require policy. CI runs only that, as one Linux job.
 `cargo test -- --ignored` also asks Excel whether the control package opens
 clean. The Windows backend opens the control first, to prove that Excel and
 the session are working. With `EXCEL_ORACLE_PACKAGES` set, it also asks `ran`
-about each package there, and whether a package with macros opens clean.
+about each package there, and whether a package with macros opens clean. On
+Windows it also asks whether a window the guard does not answer ends Excel.
 
 ## Licence
 
