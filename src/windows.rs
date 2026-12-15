@@ -67,10 +67,12 @@
 //!
 //! - Visual Basic's load failure is answered *Yes*, the button pressed by hand
 //!   in #8, which let the run go on to the same `#NAME?` in the cell. It is
-//!   pressed by its control id, which a message box keeps in every language,
-//!   and recognised by its words, which it does not; so an Excel in another
-//!   language falls to the next rule. Its words are kept, and are what
-//!   [`ran`](crate::ran) answers, as on the Mac.
+//!   recognised as a dialog whose buttons are exactly *Yes*, *No* and *Help*
+//!   by their control ids, which a message box keeps in every language, and
+//!   whose title starts *Microsoft Visual Basic*, as it did in English and in
+//!   French (#11). Its words are in Excel's language and decide nothing. *Yes*
+//!   is pressed by its id. The words are kept, and are what
+//!   [`ran`](crate::ran) answers, without the question, as on the Mac.
 //! - Any other window left up for [`LEFT_UP`] is one nobody is there to
 //!   answer. Nothing is pressed on a guess: Excel is ended, which frees the
 //!   COM call waiting on it, and the answer is [`Verdict::Unavailable`] with
@@ -92,8 +94,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CONTROL, Protection, Ran, Verdict, WILL_NOT_LOAD_SAYS, Where, answered_clean, load_failure,
-    protections, ran_from, read, tracing,
+    CONTROL, Protection, Ran, Verdict, Where, answered_clean, load_failure, protections, ran_from,
+    read, tracing,
 };
 
 /// How long a window may stay up before the [`Guard`] takes it for one
@@ -105,8 +107,18 @@ const LEFT_UP: Duration = Duration::from_secs(10);
 /// How often the [`Guard`] looks.
 const EVERY: Duration = Duration::from_millis(250);
 
-/// The control id of a message box's *Yes*, the same in every language.
+/// The control ids of a message box's *Yes*, *No* and *Help*, the same in
+/// every language.
 const IDYES: i32 = 6;
+const IDNO: i32 = 7;
+const IDHELP: i32 = 9;
+
+/// The class of a dialog, a message box among them.
+const DIALOG: &str = "#32770";
+
+/// How the title of Visual Basic's prompt begins in every language seen:
+/// *for Applications* in English and *pour Applications* in French follow.
+const VISUAL_BASIC: &str = "Microsoft Visual Basic";
 
 /// The class of Excel's own top-level windows, the application's and each
 /// workbook's. They are Excel at work, not something asking, so the guard
@@ -384,8 +396,15 @@ impl Window {
             .join(" ")
     }
 
-    fn says(&self, phrase: &str) -> bool {
-        self.said().to_lowercase().contains(&phrase.to_lowercase())
+    /// Whether it is Visual Basic's prompt about a module it cannot load: a
+    /// dialog titled *Microsoft Visual Basic…* whose buttons are exactly
+    /// *Yes*, *No* and *Help*, by their ids. Its title goes on in Excel's
+    /// language and its words are all in it, so neither is read further
+    /// (#11).
+    fn is_visual_basic_prompt(&self) -> bool {
+        let mut ids: Vec<i32> = self.buttons.iter().map(|button| button.id).collect();
+        ids.sort_unstable();
+        self.class == DIALOG && self.title.starts_with(VISUAL_BASIC) && ids == [IDYES, IDNO, IDHELP]
     }
 }
 
@@ -428,7 +447,7 @@ fn guarding(window: &Window, up_for: Duration, pressed: bool) -> Next {
     if window.class == EXCEL_WINDOW {
         return Next::Wait;
     }
-    if !pressed && window.says(WILL_NOT_LOAD_SAYS) {
+    if !pressed && window.is_visual_basic_prompt() {
         if let Some(yes) = window.buttons.iter().find(|button| button.id == IDYES) {
             return Next::Press(yes.clone(), window.said());
         }
@@ -897,6 +916,15 @@ mod tests {
         );
         assert_eq!(
             ran_said(
+                "clean fails-to-load.xlsm\nfailed #NOM?\r\n",
+                Some(WILL_NOT_LOAD_FRENCH)
+            ),
+            Ok(Ran::Failed(
+                "Une erreur s'est produite au cours du chargement de 'Module1'.".to_owned()
+            ))
+        );
+        assert_eq!(
+            ran_said(
                 "repair Excel cannot open the file\r\n",
                 Some(WILL_NOT_LOAD_WORDS)
             ),
@@ -904,23 +932,42 @@ mod tests {
         );
     }
 
-    /// What Visual Basic's prompt said on Windows in #8, as one line.
+    /// What Visual Basic's prompt says in English, as the guard reads it:
+    /// one line, each run of spaces one space.
     const WILL_NOT_LOAD_WORDS: &str =
         "An error occurred while loading 'Module1'. Do you want to continue loading the project?";
 
-    /// Visual Basic's prompt as #8 recorded it, its words over two lines as a
-    /// message box may hold them.
+    /// The same in French, from an Excel whose display language is French.
+    const WILL_NOT_LOAD_FRENCH: &str = "Une erreur s'est produite au cours du chargement de \
+         'Module1'. Voulez-vous continuer le chargement du projet ?";
+
+    /// Visual Basic's prompt as #11 recorded it in English, two plain spaces
+    /// between its sentences.
     fn will_not_load() -> Window {
         Window {
             handle: 7,
             title: "Microsoft Visual Basic for Applications".to_owned(),
             class: "#32770".to_owned(),
             words: vec![
-                "An error occurred while loading 'Module1'.\r\n\r\nDo you want to continue \
-                 loading the project?"
+                "An error occurred while loading 'Module1'.  Do you want to continue loading \
+                 the project?"
                     .to_owned(),
             ],
             buttons: vec![button(6, "&Yes"), button(7, "&No"), button(9, "Help")],
+        }
+    }
+
+    /// The same prompt as #11 recorded it from a French Excel. Its buttons
+    /// follow Windows' language, which was English.
+    fn will_not_load_in_french() -> Window {
+        Window {
+            title: "Microsoft Visual Basic pour Applications".to_owned(),
+            words: vec![
+                "Une erreur s'est produite au cours du chargement de 'Module1'.  Voulez-vous \
+                 continuer le chargement du projet ?"
+                    .to_owned(),
+            ],
+            ..will_not_load()
         }
     }
 
@@ -942,22 +989,35 @@ mod tests {
         );
     }
 
-    /// *Yes* is found by its id and never by its label, which is in Excel's
-    /// language.
+    /// *Yes* is found by its id and never by its label, which is in
+    /// Windows' language.
     #[test]
     fn yes_is_the_button_whose_id_is_yes_whatever_it_is_labelled() {
         let mut prompt = will_not_load();
-        prompt.buttons = vec![button(7, "&Yes"), button(6, "&Ja")];
+        prompt.buttons = vec![button(7, "&Yes"), button(6, "&Ja"), button(9, "Hilfe")];
         assert_eq!(
             guarding(&prompt, Duration::ZERO, false),
             Next::Press(button(6, "&Ja"), WILL_NOT_LOAD_WORDS.to_owned())
         );
     }
 
+    /// The prompt from a French Excel is answered *Yes* too, and its words
+    /// kept. Nothing that recognises it is in Excel's language: its class,
+    /// its buttons' ids, and the start of its title, which in French goes on
+    /// *pour Applications* (#11). Its words only say what the answer carries.
+    #[test]
+    fn visual_basics_load_failure_is_answered_yes_in_any_language() {
+        assert_eq!(
+            guarding(&will_not_load_in_french(), Duration::ZERO, false),
+            Next::Press(button(6, "&Yes"), WILL_NOT_LOAD_FRENCH.to_owned())
+        );
+    }
+
     /// A window the rule does not know is never pressed. It is left for
     /// [`LEFT_UP`] and then Excel is ended; so is the load failure when
-    /// pressing *Yes* did not take it away, and when it has no *Yes*, and
-    /// when its words are in a language the rule does not read.
+    /// pressing *Yes* did not take it away, and Visual Basic's title on
+    /// anything but a dialog whose buttons are *Yes*, *No* and *Help*, and
+    /// those buttons under any other title, such as Excel's own message box.
     #[test]
     fn a_window_left_up_is_ended_and_never_pressed_on_a_guess() {
         let unknown = Window {
@@ -969,13 +1029,20 @@ mod tests {
         };
         let mut no_yes = will_not_load();
         no_yes.buttons.retain(|button| button.id != IDYES);
-        let mut elsewhere = will_not_load();
-        elsewhere.words = vec!["Beim Laden von 'Module1' ist ein Fehler aufgetreten.".to_owned()];
+        let mut more = will_not_load();
+        more.buttons.push(button(2, "Cancel"));
+        let mut excels = will_not_load();
+        excels.title = "Microsoft Excel".to_owned();
+        let mut not_a_dialog = will_not_load();
+        not_a_dialog.class = "ThunderDFrame".to_owned();
         for (window, pressed) in [
             (&unknown, false),
             (&will_not_load(), true),
+            (&will_not_load_in_french(), true),
             (&no_yes, false),
-            (&elsewhere, false),
+            (&more, false),
+            (&excels, false),
+            (&not_a_dialog, false),
         ] {
             assert_eq!(
                 guarding(window, Duration::ZERO, pressed),
