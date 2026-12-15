@@ -274,19 +274,23 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
 /// a function in it is run. It does not answer `Repair`, which is what the
 /// script makes of an `Open` that Excel's ending broke. It takes about the
 /// ten seconds the guard leaves a window up, and leaves no Excel running.
+/// Each question is held before the next is asked, so a failure names the
+/// one that caused it.
 ///
 /// `opened` and `ran` are asked directly. `asked` and `asked_ran` would take
 /// the guard's `Unavailable` for no answer and skip. Any other `Unavailable`,
 /// such as no Excel at all, goes to `decided` as it would there.
 ///
-/// Windows only. What the Mac does with this package is not yet known.
+/// The window's title is Excel's, and in Excel's language: this holds the
+/// English Excel it was recorded on (#10). Windows only. What the Mac does
+/// with this package is not yet known.
 ///
 /// ```text
-/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture a_window_nobody
+/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture a_window_the_guard
 /// ```
 #[test]
 #[ignore = "drives Excel"]
-fn a_window_nobody_answers_ends_excel_and_answers_unavailable_naming_it() {
+fn a_window_the_guard_does_not_answer_ends_excel_and_answers_unavailable_naming_it() {
     if !cfg!(target_os = "windows") {
         eprintln!("skipping: what the Mac does with this package is not yet known (#10)");
         return;
@@ -296,51 +300,60 @@ fn a_window_nobody_answers_ends_excel_and_answers_unavailable_naming_it() {
     };
     let excel_before = excel_running();
     if excel_before {
-        eprintln!("an Excel was already running, so whether one is left after is not checked");
+        eprintln!("skipping the check that no Excel is left: one was already running");
     }
 
-    for (asking, said) in [
-        ("opened", ask(|| opened(&package))),
-        (
-            "ran",
-            ask(|| ran(&package, "Probe").err().unwrap_or(Verdict::Clean)),
-        ),
-    ] {
-        let (verdict, took) = said;
-        let Verdict::Unavailable(why) = verdict else {
-            panic!("{asking}: a window nobody answered is no answer, not {verdict:?}")
-        };
-        if !why.contains("nobody was there to answer") {
-            decided(
-                Verdict::Unavailable(why),
-                requires(std::env::var(REQUIRE).ok().as_deref()),
-            );
-            return;
-        }
-        assert_eq!(
-            why,
-            "Excel stopped behind a window nobody was there to answer, so it was ended: \
-             'Microsoft Excel' (#32770) saying \"the guard should end this\" with [OK]",
-            "{asking}: the window is named by its title, class, words and buttons"
-        );
-        assert!(
-            took < Duration::from_secs(60),
-            "{asking}: the guard ends Excel about ten seconds after the window, not {took:?}"
-        );
-        if !excel_before {
-            assert!(
-                gone_within(Duration::from_secs(5)),
-                "{asking}: no Excel is left running"
-            );
-        }
+    let started = Instant::now();
+    let said = Err(opened(&package));
+    if !ended_naming_the_window("opened", said, started.elapsed(), excel_before) {
+        return;
     }
+    let started = Instant::now();
+    let said = ran(&package, "Probe");
+    ended_naming_the_window("ran", said, started.elapsed(), excel_before);
 }
 
-/// What `asking` answered, and how long it took.
-fn ask(asking: impl FnOnce() -> Verdict) -> (Verdict, Duration) {
-    let started = Instant::now();
-    let said = asking();
-    (said, started.elapsed())
+/// Hold what `question` answered, in `took`, to the guard having ended
+/// Excel over `shows-a-message.xlsm`'s message box: `Unavailable` naming the
+/// window, well inside the time it took on the machine it was recorded on
+/// (13 to 16 seconds), and no Excel left unless one was there before.
+/// `opened`'s verdict comes as an `Err`, as `ran`'s does.
+///
+/// Any other `Unavailable` goes to `decided`, which skips or, under
+/// `require`, fails; then this answers `false`, and nothing more is asked.
+fn ended_naming_the_window(
+    question: &str,
+    said: Result<Ran, Verdict>,
+    took: Duration,
+    excel_before: bool,
+) -> bool {
+    let Err(Verdict::Unavailable(why)) = said else {
+        panic!("{question}: a window nobody answered is no answer, not {said:?}")
+    };
+    if !why.contains("nobody was there to answer") {
+        decided(
+            Verdict::Unavailable(why),
+            requires(std::env::var(REQUIRE).ok().as_deref()),
+        );
+        return false;
+    }
+    assert_eq!(
+        why,
+        "Excel stopped behind a window nobody was there to answer, so it was ended: \
+         'Microsoft Excel' (#32770) saying \"the guard should end this\" with [OK]",
+        "{question}: the window is named by its title, class, words and buttons"
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "{question}: the guard ends Excel about ten seconds after the window, and asking took {took:?}"
+    );
+    if !excel_before {
+        assert!(
+            gone_within(Duration::from_secs(5)),
+            "{question}: no Excel is left running"
+        );
+    }
+    true
 }
 
 /// Whether any Excel is running on this machine.
