@@ -7,10 +7,11 @@
 //! ```
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use excel_oracle::{
-    CONTROL, Protection, Ran, Verdict, Where, asked, asked_ran, decided, opened_by, protections,
-    requires,
+    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_ran, decided, opened,
+    opened_by, protections, ran, requires,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -145,9 +146,12 @@ fn the_control_opens_clean() {
 /// that need a VBA project: `returns-old.xlsm`, whose one module holds
 /// `Probe` returning `"old"`; `raises.xlsm`, whose `Probe` raises an error;
 /// `needs-repair.xlsm`, the first with its worksheet's elements put out of
-/// order; and `fails-to-load.xlsm`, a package whose module Visual Basic cannot
-/// load, such as vbasplice's raw-chunk variant of the first. Packages Excel saved carry their author, so the directory is kept
-/// outside every repository, and unset it is a skip.
+/// order; `fails-to-load.xlsm`, a package whose module Visual Basic cannot
+/// load, such as vbasplice's raw-chunk variant of the first; and
+/// `shows-a-message.xlsm`, whose `Workbook_Open` puts up a `MsgBox` saying
+/// *The guard should end this.*, asked about only on Windows. Packages Excel
+/// saved carry their author, so the directory is kept outside every
+/// repository, and unset it is a skip.
 const PACKAGES: &str = "EXCEL_ORACLE_PACKAGES";
 
 /// The package `name` from [`PACKAGES`], or `None` to skip, saying why.
@@ -315,4 +319,70 @@ fn on_windows_each_package_answers_and_what_it_said_is_printed() {
         answers[2]
     );
     assert_eq!(answers[3], Err(Verdict::Repair));
+}
+
+/// #10: on Windows a window the guard does not know is never pressed. Excel
+/// is ended once the window has been up for ten seconds, and the answer is no
+/// answer, naming the window, rather than a wait for someone or a verdict
+/// read out of an Excel that was killed.
+///
+/// `shows-a-message.xlsm` puts up a `MsgBox` from `Workbook_Open`, which
+/// Excel runs under COM without asking, and `DisplayAlerts` does not stop.
+/// Both `opened` and `ran` are asked, since the window comes up while the
+/// package opens, before either has anything to read. Only on Windows: what
+/// the Mac does with this package has not been seen (#10).
+///
+/// This is the one case where `Unavailable` is the answer being held to, so
+/// it asks [`opened`] and [`ran`] directly. Any other `Unavailable`, such as
+/// no Excel, goes through the skip-or-require policy as usual.
+#[test]
+#[ignore = "drives Excel"]
+fn on_windows_a_window_nobody_answers_ends_excel_and_says_so() {
+    if !cfg!(target_os = "windows") {
+        eprintln!("skipping: the guard is Windows', and the Mac's answer to this is not known");
+        return;
+    }
+    let Some(package) = package("shows-a-message.xlsm") else {
+        return;
+    };
+
+    let started = Instant::now();
+    let said = opened(&package);
+    let took = started.elapsed();
+    let Some(why) = ended_over(said) else {
+        return;
+    };
+    assert!(
+        why.contains("The guard should end this."),
+        "the window's words are carried: {why}"
+    );
+    assert!(
+        took < Duration::from_secs(90),
+        "ended within the guard's ten seconds and Excel's start, not left: {took:?}"
+    );
+
+    let said = ran(&package, "Probe").map(|ran| panic!("Excel was ended, so nothing ran: {ran:?}"));
+    let Some(why) = ended_over(said.unwrap_err()) else {
+        return;
+    };
+    assert!(why.contains("The guard should end this."), "{why}");
+}
+
+/// What a case expecting the guard to end Excel makes of `said`: the reason,
+/// when it is that, or `None` to skip when the oracle could not answer for
+/// some other reason and the machine does not require one. Anything else
+/// fails, since a verdict out of an Excel that was killed is the lie the
+/// control exists to prevent.
+fn ended_over(said: Verdict) -> Option<String> {
+    match said {
+        Verdict::Unavailable(why) if why.contains("nobody was there to answer") => Some(why),
+        Verdict::Unavailable(why) => {
+            decided(
+                Verdict::Unavailable(why),
+                requires(std::env::var(REQUIRE).ok().as_deref()),
+            );
+            None
+        }
+        verdict => panic!("Excel was ended, so there is no verdict to be had: {verdict:?}"),
+    }
 }

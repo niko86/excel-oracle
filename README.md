@@ -78,6 +78,10 @@ and ends Excel behind any other window left up for ten seconds, which answers
   - `needs-repair.xlsm`, the first with its worksheet's elements out of order;
   - `fails-to-load.xlsm`, a package whose module Visual Basic cannot load, such
     as vbasplice's raw-chunk variant of the first.
+  - `shows-a-message.xlsm`, whose `Workbook_Open` calls
+    `MsgBox "The guard should end this."` and whose `Module1` holds `Probe`.
+    Asked about only on Windows, where it shows that the guard ends Excel
+    behind a window it does not know (#10).
 
   Excel writes its user's name into what it saves, so keep the directory
   outside every repository. Unset, those cases skip.
