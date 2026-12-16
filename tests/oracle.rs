@@ -6,7 +6,9 @@
 //! EXCEL_ORACLE=require cargo test -- --ignored --test-threads=1
 //! ```
 
-use std::path::PathBuf;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use excel_oracle::{
@@ -23,11 +25,16 @@ struct Copied {
 
 impl Copied {
     fn control(name: &str) -> Self {
+        Copied::written(name, "control.xlsx", CONTROL)
+    }
+
+    /// `bytes`, written out as `file` in a directory named for `name`.
+    fn written(name: &str, file: &str, bytes: &[u8]) -> Self {
         let dir =
             std::env::temp_dir().join(format!("excel-oracle-test-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory for the test");
-        let path = dir.join("control.xlsx");
-        std::fs::write(&path, CONTROL).expect("the control, written out");
+        let path = dir.join(file);
+        std::fs::write(&path, bytes).expect("the package, written out");
         Copied { dir, path }
     }
 }
@@ -427,4 +434,122 @@ fn on_windows_each_package_answers_and_what_it_said_is_printed() {
         answers[2]
     );
     assert_eq!(answers[3], Err(Verdict::Repair));
+}
+
+/// The variable naming a package someone has opened by hand, by
+/// double-click, for the manual half of #15's proof. Unset, a second Excel
+/// started here holds the package instead.
+const HELD: &str = "EXCEL_ORACLE_HELD";
+
+/// #15: a package another program holds open never answers `Repair`, to
+/// `opened` or to `ran`. Excel 16.0.20625 opened a read-only copy of a
+/// package another COM Excel held, and answered `Clean` and `"old"`, so
+/// that is what is expected here. An Excel that cannot open it answers
+/// `Unavailable`, saying another program has the package open.
+///
+/// A second Excel, started through COM and never shown, holds a copy of
+/// `returns-old.xlsm` while the oracle asks, and is quit however the case
+/// ends. With [`HELD`] set, nothing is started and that package is asked
+/// about as it is held. Windows only; the Mac is #18.
+///
+/// ```text
+/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --test-threads=1 --nocapture open_elsewhere
+/// ```
+#[test]
+#[ignore = "drives Excel"]
+fn a_package_open_elsewhere_never_answers_repair() {
+    if !cfg!(target_os = "windows") {
+        eprintln!("skipping: this holds a package open in Windows' Excel, and the Mac is #18");
+        return;
+    }
+    let copy;
+    let _holder;
+    let held = match std::env::var_os(HELD) {
+        Some(by_hand) => PathBuf::from(by_hand),
+        None => {
+            let Some(original) = package("returns-old.xlsm") else {
+                return;
+            };
+            let bytes = std::fs::read(&original).expect("returns-old.xlsm, read");
+            copy = Copied::written("held", "returns-old.xlsm", &bytes);
+            _holder = Holder::holding(&copy.path);
+            copy.path.clone()
+        }
+    };
+
+    let said = Err(opened(&held));
+    println!("opened: {said:?}");
+    never_repair("opened", said);
+    let said = ran(&held, "Probe");
+    println!("ran Probe: {said:?}");
+    never_repair("ran", said);
+}
+
+/// Hold `question`'s answer to anything but `Repair`. An `Unavailable` that
+/// is not about the package being open elsewhere, such as no Excel at all,
+/// goes to `decided`, which skips or, under `require`, fails.
+fn never_repair(question: &str, said: Result<Ran, Verdict>) {
+    assert_ne!(
+        said,
+        Err(Verdict::Repair),
+        "{question}: a package open elsewhere is not a package Excel must repair"
+    );
+    if let Err(Verdict::Unavailable(why)) = said {
+        if !why.contains("another program has the package open") {
+            decided(
+                Verdict::Unavailable(why),
+                requires(std::env::var(REQUIRE).ok().as_deref()),
+            );
+        }
+    }
+}
+
+/// A second Excel, started through PowerShell's COM and never shown, holding
+/// a package open until this is dropped. Dropping it ends the script's wait,
+/// and the script's `finally` quits that Excel, whether the case passed or
+/// not.
+struct Holder(Child);
+
+impl Holder {
+    fn holding(package: &Path) -> Self {
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+$excel = New-Object -ComObject Excel.Application
+try {{
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    $book = $excel.Workbooks.Open('{package}')
+    [Console]::Out.WriteLine('holding')
+    $null = [Console]::In.ReadLine()
+    $book.Close($false)
+}} finally {{
+    $excel.Quit()
+    $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel)
+}}"#,
+            package = package.display().to_string().replace('\'', "''")
+        );
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("powershell runs");
+        let out = child.stdout.take().expect("stdout is piped");
+        // Held from here, so a failure below still quits the second Excel.
+        let holder = Holder(child);
+        let mut line = String::new();
+        std::io::BufReader::new(out)
+            .read_line(&mut line)
+            .expect("what the second Excel's script printed");
+        assert_eq!(line.trim(), "holding", "the second Excel holds the package");
+        holder
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
 }

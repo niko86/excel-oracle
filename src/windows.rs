@@ -24,6 +24,17 @@
 //! are working. ADR-0001 records the Mac's version of this mistake from the
 //! other side: there, a probe asked a broader question than the suite did.
 //!
+//! So each failure that is not the package's is caught in its own place, and
+//! only what is left is [`Verdict::Repair`]:
+//!
+//! - **Before Excel:** a package that cannot be read at all.
+//! - **By the control:** an Excel or a session that is broken.
+//! - **After the package's open throws:** a package another program holds
+//!   open for writing, found by an open that shares only reading, and
+//!   [`Verdict::Unavailable`] (#15). Never before Excel: Excel opens a
+//!   read-only copy of a package another COM Excel holds, and answers right.
+//! - **Only then:** [`Verdict::Repair`].
+//!
 //! "The lab machine" is the one Windows machine the backend was proved on, and
 //! the twenty-two below were xlsplice's oracle cases at the time.
 //!
@@ -162,7 +173,55 @@ fn said_by(at: &Where, package: &Path, then: &str) -> Result<(String, Option<Str
             "Excel stopped behind a window nobody was there to answer, so it was ended: {window}"
         )));
     }
+    // Here, so that `opened`, `protection` and `ran` all answer it: a throw
+    // over a package another program holds is no answer, not a repair.
+    if let Some(verdict) = held_elsewhere(asked.said.trim(), package, || held(package)) {
+        return Err(verdict);
+    }
     Ok((asked.said, asked.guarded.would_not_load))
+}
+
+/// What the script's `said` comes to when the package's open threw and
+/// another program holds the package for writing: no answer, naming the
+/// package and keeping what Excel said, on one line. `None` wherever `said`
+/// means what [`read`] makes of it.
+///
+/// Only a throw (`repair`) asks `held`, so a package that opened is never
+/// opened again to see (#15).
+fn held_elsewhere(said: &str, package: &Path, held: impl FnOnce() -> bool) -> Option<Verdict> {
+    let ("repair", excel_said) = said.split_once(' ')? else {
+        return None;
+    };
+    held().then(|| {
+        Verdict::Unavailable(format!(
+            "another program has the package open, so Excel could not open it: {} (Excel said: {})",
+            package.display(),
+            excel_said.split_whitespace().collect::<Vec<_>>().join(" ")
+        ))
+    })
+}
+
+/// Whether another program holds `package` open for writing: an open for
+/// reading that shares only reading fails with `ERROR_SHARING_VIOLATION`
+/// (32). Any other error decides nothing.
+#[cfg(target_os = "windows")]
+fn held(package: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 1;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(package)
+        .is_err_and(|err| err.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+/// Off Windows nothing is held: this is compiled everywhere so that it is
+/// checked everywhere, and only ever run there.
+#[cfg(not(target_os = "windows"))]
+fn held(_package: &Path) -> bool {
+    false
 }
 
 /// [`protection`](crate::protection) on Windows: the same script as [`opened_by`]'s, the control
@@ -1093,6 +1152,80 @@ mod tests {
         assert_eq!(excel_window("unavailable Excel is not installed\r\n"), None);
         assert_eq!(excel_window("excel \r\n"), None);
         assert_eq!(excel_window(""), None);
+    }
+
+    /// #15: an open that threw while another program holds the package for
+    /// writing is no answer. It names the package, says another program has
+    /// it open, and keeps what Excel said, on one line.
+    #[test]
+    fn a_throw_while_the_package_is_held_elsewhere_is_unavailable_naming_it() {
+        let package = Path::new(r"C:\work\Book [v2].xlsm");
+        let said = "repair Microsoft Excel cannot access the file.\r\n\r\n• It is in use.";
+
+        assert_eq!(
+            held_elsewhere(said, package, || true),
+            Some(Verdict::Unavailable(
+                r"another program has the package open, so Excel could not open it: C:\work\Book [v2].xlsm (Excel said: Microsoft Excel cannot access the file. • It is in use.)"
+                    .to_owned()
+            ))
+        );
+    }
+
+    /// Not held, a throw means what [`read`] makes of it, as before: Repair.
+    #[test]
+    fn a_throw_while_the_package_is_not_held_is_still_repair() {
+        let said = "repair Excel cannot open the file";
+
+        assert_eq!(held_elsewhere(said, Path::new("a.xlsm"), || false), None);
+        assert_eq!(read(said), Verdict::Repair);
+    }
+
+    /// Only a throw is explained, and only a throw asks whether the package
+    /// is held: a package that opened is never opened again to see.
+    #[test]
+    fn only_a_throw_asks_whether_the_package_is_held() {
+        for said in [
+            "clean a.xlsm",
+            "clean a.xlsm\nreturned old",
+            "repaired a.xlsm [Repaired]",
+            "unavailable the control package did not open",
+            "Exception calling Open",
+        ] {
+            assert_eq!(
+                held_elsewhere(said, Path::new("a.xlsm"), || panic!(
+                    "{said:?} is not a throw"
+                )),
+                None
+            );
+        }
+    }
+
+    /// Any error but a sharing violation decides nothing: a package that is
+    /// not there is not held, on every platform.
+    #[test]
+    fn a_package_that_is_not_there_is_not_held() {
+        assert!(!held(Path::new("no-such-dir/no-such-package.xlsm")));
+    }
+
+    /// #15: a file this test holds open for writing, sharing only reading,
+    /// as Excel holds a workbook, is held; once the handle is let go it is
+    /// not. Windows only: elsewhere nothing is ever held.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_package_open_for_writing_elsewhere_is_held_until_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let control = Control::written().expect("a file to hold");
+        assert!(!held(control.path()), "nothing holds it yet");
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(1)
+            .open(control.path())
+            .expect("the file, held for writing");
+        assert!(held(control.path()), "held for writing, sharing reading");
+        drop(holder);
+        assert!(!held(control.path()), "let go");
     }
 
     /// The name is written into the formula inside a PowerShell string with
