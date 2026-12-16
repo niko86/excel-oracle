@@ -260,12 +260,12 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
         panic!("a module that will not load is a failure: {said:?}")
     };
     assert!(
-        why.contains("loading"),
-        "Visual Basic's words are kept: {why}"
+        why.contains("'Module1'"),
+        "Visual Basic's words are kept, in any language: {why}"
     );
     assert!(
-        !why.contains("Do you want"),
-        "and not the question it asked: {why}"
+        !why.contains('?'),
+        "and not the question it asked, which ends in `?`: {why}"
     );
 }
 

@@ -225,25 +225,40 @@ fn ran_from(said: &str) -> Result<Ran, String> {
     }
 }
 
-/// What Visual Basic's dialog about a module it cannot load holds: *An error
-/// occurred while loading 'Module1'. Do you want to continue loading the
-/// project?* The same words on the Mac and on Windows (#8).
+/// What Visual Basic's dialog about a module it cannot load holds on the
+/// Mac: *An error occurred while loading 'Module1'. Do you want to continue
+/// loading the project?* The Mac finds the dialog by these words, so only an
+/// Excel in English; Windows finds it by its title and buttons (#11).
 const WILL_NOT_LOAD_SAYS: &str = "error occurred while loading";
 
 /// What Visual Basic said about a project it could not load, without the
 /// question it asked: "An error occurred while loading 'Module1'." and not
 /// "Do you want to continue loading the project?", which was answered.
+///
+/// The question is found by its shape, not its words: the last sentence of
+/// what Visual Basic said, when it ends in `?`, so it is dropped in any
+/// language. What came after the prompt follows Visual Basic's words after
+/// `?; `, as the Mac says it, and is kept. Short of that shape, every word is.
 fn load_failure(said: &str) -> String {
-    match said.split_once(" Do you want") {
-        Some((before, after)) => {
-            let repaired = after.split_once("; ").map_or("", |(_, rest)| rest);
-            match repaired {
-                "" => before.to_owned(),
-                _ => format!("{before} {repaired}"),
-            }
-        }
-        None => said.to_owned(),
+    let (words, then) = match said.split_once("?; ") {
+        Some((asked, then)) => (&said[..=asked.len()], Some(then)),
+        None => (said, None),
+    };
+    match (without_question(words), then) {
+        (Some(kept), Some(then)) => format!("{kept} {then}"),
+        (Some(kept), None) => kept.to_owned(),
+        (None, _) => said.to_owned(),
     }
+}
+
+/// `words` up to the end of the sentence before its last, when the last
+/// ends in `?`: a sentence ends at `.`, `!` or `?` followed by a space.
+fn without_question(words: &str) -> Option<&str> {
+    let asking = words.strip_suffix('?')?;
+    let (end, _) = asking.char_indices().rev().find(|&(at, c)| {
+        matches!(c, '.' | '!' | '?') && asking[at + 1..].starts_with(char::is_whitespace)
+    })?;
+    Some(&words[..=end])
 }
 
 /// The backend of a platform that has none, and the suites say so rather
@@ -592,5 +607,51 @@ mod tests {
             "An error occurred while loading 'Module1'."
         );
         assert_eq!(load_failure("something else"), "something else");
+    }
+
+    /// The question is found by its shape, the last sentence ending in `?`,
+    /// so it is dropped in any language: here the prompt as Windows recorded
+    /// it in English and in French, two spaces between its sentences (#11).
+    #[test]
+    fn a_load_failure_drops_the_question_in_any_language() {
+        assert_eq!(
+            load_failure(
+                "An error occurred while loading 'Module1'.  Do you want to continue loading \
+                 the project?"
+            ),
+            "An error occurred while loading 'Module1'."
+        );
+        assert_eq!(
+            load_failure(
+                "Une erreur s'est produite au cours du chargement de 'Module1'.  Voulez-vous \
+                 continuer le chargement du projet ?"
+            ),
+            "Une erreur s'est produite au cours du chargement de 'Module1'."
+        );
+        assert_eq!(
+            load_failure(
+                "Une erreur s'est produite au cours du chargement de 'Module1'. Voulez-vous \
+                 continuer le chargement du projet ?; Excel then offered to repair the workbook."
+            ),
+            "Une erreur s'est produite au cours du chargement de 'Module1'. Excel then offered \
+             to repair the workbook."
+        );
+        assert_eq!(
+            load_failure("Loading 'A.B' failed.  Continue?"),
+            "Loading 'A.B' failed."
+        );
+    }
+
+    /// Short of that shape the answer carries all the words: no question, a
+    /// question that is not the last sentence, or nothing before it.
+    #[test]
+    fn a_load_failure_without_the_shape_keeps_every_word() {
+        for said in [
+            "An error occurred while loading 'Module1'.",
+            "Is 'Module1' there?  It could not be loaded.",
+            "Do you want to continue loading the project?",
+        ] {
+            assert_eq!(load_failure(said), said);
+        }
     }
 }
