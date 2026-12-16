@@ -62,3 +62,6 @@ We decided on the formula.
   words; `Ran::Failed` carries them on both platforms. Any other window left
   up ends Excel and answers `Unavailable` with what the window said.
   `src/windows.rs` has the rest.
+- What `Failed` carries is in Office's display language, as Excel and Visual
+  Basic show it: French Excel gives `#VALEUR!`, not `#VALUE!`. Whether it is
+  `Failed` or `Returned` is not, so a test checks the variant (#16).
