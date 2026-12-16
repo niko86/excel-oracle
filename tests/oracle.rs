@@ -292,6 +292,10 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
 /// English Excel it was recorded on (#10). Windows only. What the Mac does
 /// with this package is not yet known.
 ///
+/// An Excel an earlier case left can still be exiting when this starts, so
+/// it waits up to [`EARLIER_EXCEL_EXITS_WITHIN`] for none to be running
+/// before it decides whether one was there before (#20).
+///
 /// ```text
 /// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture a_window_the_guard
 /// ```
@@ -305,9 +309,13 @@ fn a_window_the_guard_does_not_answer_ends_excel_and_answers_unavailable_naming_
     let Some(package) = package("shows-a-message.xlsm") else {
         return;
     };
-    let excel_before = excel_running();
+    let waiting = Instant::now();
+    let excel_before = !gone_within(EARLIER_EXCEL_EXITS_WITHIN);
     if excel_before {
-        eprintln!("skipping the check that no Excel is left: one was already running");
+        eprintln!(
+            "skipping the check that no Excel is left: one was still running after waiting {:.1?}",
+            waiting.elapsed()
+        );
     }
 
     let started = Instant::now();
@@ -319,6 +327,12 @@ fn a_window_the_guard_does_not_answer_ends_excel_and_answers_unavailable_naming_
     let said = ran(&package, "Probe");
     ended_naming_the_window("ran", said, started.elapsed(), excel_before);
 }
+
+/// How long the window case waits for an Excel an earlier case left to exit.
+/// After the fails-to-load case on Windows, Excel was seen listed for up to
+/// about 30 s (18.6 s timed) before it exited by itself; this leaves room
+/// (#20).
+const EARLIER_EXCEL_EXITS_WITHIN: Duration = Duration::from_secs(45);
 
 /// Hold what `question` answered, in `took`, to the guard having ended
 /// Excel over `shows-a-message.xlsm`'s message box: `Unavailable` naming the
