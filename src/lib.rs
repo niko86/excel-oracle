@@ -90,12 +90,19 @@ pub enum Ran {
     /// The function ran and returned this, as text.
     Returned(String),
     /// The function did not run to a value, and this is what Excel showed
-    /// instead: the cell's error value, such as `#VALUE!` for an
+    /// instead: the cell's error value, such as `#VALUE!` in English for an
     /// error raised inside the function or `#NAME?` for one Excel cannot find
     /// or was not allowed to run. A module Visual Basic cannot load gives
     /// Visual Basic's own words, on both platforms: each backend reads the
     /// prompt Visual Basic puts up, answers it, and keeps what it said. A
     /// finding about the package, not a fault in the oracle.
+    ///
+    /// The words are Excel's or Visual Basic's own, in Office's display
+    /// language: French Excel shows `#VALEUR!` and `#NOM?`, and *Une erreur
+    /// s'est produite au cours du chargement de 'Module1'.* for a module that
+    /// would not load. Only the variant, `Failed` against [`Ran::Returned`],
+    /// is the same in every language, so a test that needs a fixed answer
+    /// compares the variant, not the words (#16).
     Failed(String),
 }
 

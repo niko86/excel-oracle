@@ -14,6 +14,13 @@ _Avoid_: file, workbook (a workbook is what Excel has open, once it has)
 What Excel made of opening a package: clean, repair, or no answer and why.
 _Avoid_: result, status, outcome
 
+**Failed**:
+What `ran` answers when a function did not run to a value: what Excel showed
+instead, the cell's error value or Visual Basic's words, in Office's display
+language (`#VALUE!` in English, `#VALEUR!` in French). Only that it failed is
+the same in every language, so a test checks that, not the words (#16).
+_Avoid_: error, exception
+
 **Control**:
 The package known to open clean, which a backend may open first to show that
 Excel and the session are working before a verdict on anything else is

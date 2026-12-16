@@ -806,8 +806,8 @@ mod screen {
 ///
 /// A project Visual Basic cannot load is the one thing read from anywhere but
 /// the cell: the [`Guard`] answers Visual Basic's prompt, and its words are
-/// the answer, as on the Mac. The cell would say `#NAME?`, a function Excel
-/// cannot find, which is true and says less (#6, #8).
+/// the answer, as on the Mac. The cell would say `#NAME?` in English, a
+/// function Excel cannot find, which is true and says less (#6, #8).
 pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
     let (said, would_not_load) = said_by(at, package, &running(function))?;
     if tracing() {

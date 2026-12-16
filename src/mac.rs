@@ -127,7 +127,8 @@ pub(crate) fn protection_by(
 /// Macros* is pressed through the accessibility interface, the way the
 /// repair prompt is answered. No dialog at all is not a failure: an Excel set
 /// to enable macros without asking shows none, and an Excel set never to run
-/// them shows none either, and then the formula says `#NAME?`.
+/// them shows none either, and then the formula says `#NAME?`, or its
+/// display language's form of it.
 ///
 /// The function runs in a formula rather than through `run VB macro`. That
 /// command does return a function's value, but an error raised inside the
