@@ -8,14 +8,14 @@
 //! one judge a tool does not supply for itself.
 //!
 //! [`opened`] answers [`Verdict::Clean`], [`Verdict::Repair`] or
-//! [`Verdict::Unavailable`]. [`protection`] opens a package the same way and,
-//! once Excel holds it open clean, asks what Excel makes of some of its cells;
-//! short of a clean open it answers the verdict instead. Unavailable is not a
-//! failure: a machine with no Excel, or an operating system with no backend
-//! here, cannot answer, and a suite that cannot be run is not a suite that has
-//! failed. Setting [`REQUIRE`] to `require` turns that round, for the one
-//! machine where the oracle is meant to run and its silence would mean a
-//! broken harness rather than an absent Excel.
+//! [`Verdict::Unavailable`]. [`protection`] and [`shown`] open a package the
+//! same way and, once Excel holds it open clean, ask what Excel makes of some
+//! of its cells; short of a clean open they answer the verdict instead.
+//! Unavailable is not a failure: a machine with no Excel, or an operating
+//! system with no backend here, cannot answer, and a suite that cannot be run
+//! is not a suite that has failed. Setting [`REQUIRE`] to `require` turns that
+//! round, for the one machine where the oracle is meant to run and its silence
+//! would mean a broken harness rather than an absent Excel.
 //!
 //! Nothing in here should run unless an ignored test is asked for by name,
 //! because driving a GUI application is slow, needs a logged-in session, and
@@ -187,6 +187,22 @@ pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Ver
     backend::protection_by(&Where::installed(), package, cells)
 }
 
+/// Ask Excel to open `package` and say, for each of `cells` on its first
+/// sheet, what Excel shows there: the cell's text as it is displayed, in the
+/// cell's number format and Office's display language, and empty where the
+/// cell shows nothing.
+///
+/// Nothing is calculated first. What comes back is what Excel shows once it
+/// has the workbook open, so a formula Excel did not calculate on opening
+/// shows whatever the package gave it, which is the question a caller writing
+/// formulas without their values has to ask.
+///
+/// A package Excel will not open clean has no answer to give, and comes back
+/// as the verdict it got instead.
+pub fn shown(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
+    backend::shown_by(&Where::installed(), package, cells)
+}
+
 /// Ask Excel to open `package`, enable its macros, run `function`, and say
 /// what came of it.
 ///
@@ -289,6 +305,14 @@ mod none {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
 
+    pub(crate) fn shown_by(
+        _at: &Where,
+        _package: &Path,
+        _cells: &[&str],
+    ) -> Result<Vec<String>, Verdict> {
+        Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
+    }
+
     pub(crate) fn ran_by(_at: &Where, _package: &Path, _function: &str) -> Result<Ran, Verdict> {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
@@ -359,6 +383,32 @@ pub fn protections(said: &str, cells: &[&str]) -> Result<Vec<Protection>, String
         .collect()
 }
 
+/// What a backend printed about what Excel shows, one line a cell, read into
+/// one answer for each of `cells` in the order they were asked about.
+///
+/// A line is the cell, a tab, and the cell's text as Excel displays it, which
+/// may be empty and may hold spaces of its own, so nothing of it is trimmed but
+/// a carriage return ending the line, which is how Windows ends one. A cell no line is
+/// about, or a line with no tab after the cell, is no answer, and what was said
+/// comes back with it. A shown text with a line break in it would read as two
+/// lines, which is why the cells asked about are ones that hold none.
+pub fn shown_in(said: &str, cells: &[&str]) -> Result<Vec<String>, String> {
+    cells
+        .iter()
+        .map(|cell| {
+            let line = said
+                .lines()
+                .map(|line| line.trim_end_matches('\r'))
+                .find(|line| line.split([' ', '\t']).next() == Some(cell))
+                .ok_or_else(|| format!("nothing was said about {cell}, in: {said}"))?;
+            match line.split_once('\t') {
+                Some((_, text)) => Ok(text.to_owned()),
+                None => Err(format!("'{line}' is not a cell and what Excel shows")),
+            }
+        })
+        .collect()
+}
+
 /// Ask the oracle, and say what a test should do about no answer.
 ///
 /// `None` means skip. The reason is printed either way, because a suite that
@@ -375,6 +425,16 @@ pub fn asked_protection(
     cells: &[&str],
 ) -> Option<Result<Vec<Protection>, Verdict>> {
     match protection(package, cells) {
+        Ok(read) => Some(Ok(read)),
+        Err(verdict) => decided(verdict, required()).map(Err),
+    }
+}
+
+/// Ask the oracle what Excel shows in `cells`, and say what a test should do
+/// about no answer: `None` to skip, as for [`asked`]. A package Excel would
+/// not open clean is an answer, and comes back as its verdict.
+pub fn asked_shown(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
+    match shown(package, cells) {
         Ok(read) => Some(Ok(read)),
         Err(verdict) => decided(verdict, required()).map(Err),
     }

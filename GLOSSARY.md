@@ -21,6 +21,12 @@ language (`#VALUE!` in English, `#VALEUR!` in French). Only that it failed is
 the same in every language, so a test checks that, not the words (#16).
 _Avoid_: error, exception
 
+**Shown**:
+What `shown` answers for a cell: the text Excel displays in it once it has
+opened the package as a workbook, in the cell's number format and Office's
+display language, with nothing calculated first.
+_Avoid_: value (a cell's value is what it holds, not what it displays)
+
 **Control**:
 The package known to open clean, which a backend may open first to show that
 Excel and the session are working before a verdict on anything else is

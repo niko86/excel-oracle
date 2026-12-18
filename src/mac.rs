@@ -40,7 +40,7 @@ use std::process::Command;
 
 use crate::{
     Protection, Ran, Verdict, WILL_NOT_LOAD_SAYS, Where, answered_clean, load_failure, protections,
-    ran_from, tracing,
+    ran_from, shown_in, tracing,
 };
 
 /// How long to wait for Excel to open the package. Generous, because a cold
@@ -113,6 +113,33 @@ pub(crate) fn protection_by(
     open_then(at, package, || {
         let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
         protections(&said, cells)
+    })
+}
+
+/// [`shown`](crate::shown), on the Mac: the workbook opened as
+/// [`opened`](crate::opened) opens it, and each range's `string value`, which
+/// is Excel's displayed text for it, asked for over an Apple Event while it is
+/// open. Nothing is told to calculate.
+///
+/// The tab is `character id 9` and not AppleScript's `tab`: inside a `tell`
+/// to Excel the word is Excel's, and on 2026-12-18 the line came back
+/// `A1tab1` from Excel for Mac 16.118.
+pub(crate) fn shown_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
+    let asking: String = cells
+        .iter()
+        .map(|cell| {
+            format!(
+                "set said to said & \"{cell}\" & (character id 9) & \
+                 (string value of range \"{cell}\" of worksheet 1 of active workbook) & linefeed\n"
+            )
+        })
+        .collect();
+    open_then(at, package, || {
+        let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
+        if tracing() {
+            eprintln!("oracle: Excel shows {said:?}");
+        }
+        shown_in(&said, cells)
     })
 }
 

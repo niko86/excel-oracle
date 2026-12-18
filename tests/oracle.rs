@@ -12,8 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use excel_oracle::{
-    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_ran, decided, opened,
-    opened_by, protections, ran, requires,
+    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_ran, asked_shown, decided,
+    opened, opened_by, protections, ran, requires, shown_in,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -134,6 +134,53 @@ fn a_backends_lines_about_protection_are_read_one_cell_each_in_the_order_asked()
         garbled.is_err_and(|why| why.contains("maybe")),
         "what it said is shown"
     );
+}
+
+/// What a backend prints about what Excel shows is one line a cell: the cell,
+/// a tab, and the cell's text as Excel displays it, which may be empty and may
+/// hold spaces of its own. A line ending in a carriage return, as Windows
+/// ends one, is read without it. The cells come back in the order they were
+/// asked about, and a cell the backend said nothing about, or a line with no
+/// tab after the cell, is no answer rather than a guess.
+#[test]
+fn a_backends_lines_about_what_excel_shows_are_read_one_cell_each_in_the_order_asked() {
+    let read = shown_in("B1\t\r\nA1\t 1 234,50 kr\n", &["A1", "B1"]);
+
+    assert_eq!(read, Ok(vec![" 1 234,50 kr".to_owned(), String::new()]));
+    let silent = shown_in("A1\t3\n", &["A1", "C1"]);
+    assert!(
+        silent.is_err_and(|why| why.contains("C1")),
+        "a cell left out is named"
+    );
+    let unanswered = shown_in("A1 unanswered The range is not valid\n", &["A1"]);
+    assert!(
+        unanswered.is_err_and(|why| why.contains("not valid")),
+        "what it said is shown"
+    );
+}
+
+/// What Excel shows in a cell of the control, which Excel saved holding a
+/// number, a shared string and a negative number, and nothing in `E1`. The
+/// date in `C1`, the boolean in `D1` and the decimal in `A2` are left out,
+/// because how each is written depends on the language and region Office is
+/// set to, as `#VALUE!` does for [`Ran::Failed`] (#16), and this case must
+/// answer the same on every machine.
+#[test]
+#[ignore = "drives Excel"]
+fn what_excel_shows_in_the_controls_cells_is_their_text() {
+    let package = Copied::control("shown");
+
+    if let Some(said) = asked_shown(&package.path, &["A1", "B1", "A3", "E1"]) {
+        assert_eq!(
+            said,
+            Ok(vec![
+                "1".to_owned(),
+                "hello".to_owned(),
+                "-3".to_owned(),
+                String::new()
+            ])
+        );
+    }
 }
 
 /// The control is what the Windows backend trusts to prove a session is

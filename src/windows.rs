@@ -106,7 +106,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     CONTROL, Protection, Ran, Verdict, Where, answered_clean, load_failure, protections, ran_from,
-    read, tracing,
+    read, shown_in, tracing,
 };
 
 /// How long a window may stay up before the [`Guard`] takes it for one
@@ -250,6 +250,34 @@ pub(crate) fn protection_by(
     let (said, _) = said_by(at, package, &then)?;
     let (verdict, rest) = said.trim().split_once('\n').unwrap_or((said.trim(), ""));
     answered_clean(read(verdict.trim()), || protections(rest, cells))
+}
+
+/// [`shown`](crate::shown) on Windows: the same script as [`opened_by`]'s, the
+/// control first, and once the package has opened each range's `Text`, which
+/// is what Excel displays in it, one line each after the verdict's. Nothing is
+/// told to calculate. A range COM will not answer for says so on its line with
+/// no tab, which [`shown_in`] then refuses by the cell's name.
+pub(crate) fn shown_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
+    let listed: Vec<String> = cells.iter().map(|cell| format!("'{cell}'")).collect();
+    let then = format!(
+        r#"
+            $sheet = $opened.Worksheets.Item(1)
+            foreach ($cell in @({listed})) {{
+                try {{
+                    $said += "`n$cell`t" + $sheet.Range($cell).Text
+                }} catch {{
+                    $said += "`n$cell unanswered $($_.Exception.Message)"
+                }}
+            }}"#,
+        listed = listed.join(", ")
+    );
+    let (said, _) = said_by(at, package, &then)?;
+    // Trimmed at the start only: the last cell may show nothing, and its line
+    // is then the cell and a tab, which trimming the end would take for a
+    // line with no tab.
+    let said = said.trim_start();
+    let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
+    answered_clean(read(verdict.trim()), || shown_in(rest, cells))
 }
 
 /// The script that opens the control and then the package, and prints the one
