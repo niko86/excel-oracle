@@ -58,6 +58,18 @@ and ends Excel behind any other window left up for ten seconds, which answers
 `Unavailable` with that window's words rather than waiting for someone (#8).
 `docs/adr/0002-ran-asks-through-a-cell.md` says how it asks and why.
 
+## Asking what a cell shows
+
+`shown(package, cells)` opens the package and answers, for each cell named on
+its first sheet, the text Excel displays there: in the cell's number format
+and Office's display language, and empty where the cell shows nothing. Nothing
+is calculated first, so a formula the package carries without its value shows
+whatever Excel made of it on opening. That is the question a tool writing
+formulas has to ask. A package Excel will not open clean answers its
+`Verdict`. `asked_shown` puts it under the same skip-or-require policy as
+`asked`. The Mac reads each range's `string value` over an Apple Event, and
+Windows reads its `Text` through COM.
+
 ## The variables
 
 - **`EXCEL_ORACLE=require`.** On a machine with no Excel, or on a platform with no
