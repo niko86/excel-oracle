@@ -111,6 +111,7 @@ pub(crate) fn protection_by(
         })
         .collect();
     open_then(at, package, || {
+        cleared(&mut Excels, EVERY)?;
         let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
         protections(&said, cells)
     })
@@ -142,6 +143,7 @@ pub(crate) fn cells_by(
         })
         .collect();
     open_then(at, package, || {
+        cleared(&mut Excels, EVERY)?;
         let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
         if tracing() {
             eprintln!("oracle: Excel gives the {property} {said:?}");
@@ -423,6 +425,66 @@ fn offered(look: &[Window]) -> Next<()> {
         ),
         false => Next::Wait,
     }
+}
+
+/// How Excel's prompt about a package that refers to another workbook
+/// begins: *This workbook contains links to one or more external sources that
+/// could be unsafe.*, with *Don't Update* and *Update*.
+const LINKS_PROMPT_BUTTON: &str = "Don't Update";
+
+/// The rule for asking about cells: nothing stands over the workbook.
+///
+/// Two dialogs come up over a package Excel opened clean, and [`opening`]
+/// reads past both to the document window behind. One is the macros dialog,
+/// answered *Disable Macros*, since a question about cells runs no macro. The
+/// other is the prompt about links, answered [`LINKS_PROMPT_BUTTON`], so that
+/// the package's own values are kept and nothing is fetched. While either is
+/// up Excel answers an Apple Event about a range with error -1700, *Can't
+/// make ... into type Unicode text*: seen on Excel for Mac 16.118 on
+/// 2026-12-19 with the prompt about links, over a package whose formula named
+/// a sheet it did not hold (niko86/xlsplice#142), and with the macros dialog
+/// in niko86/xlsplice#140.
+///
+/// Answers whether it pressed anything, so that the screen is looked at
+/// again, and a look with no dialog in it is clear. A dialog with neither
+/// button is waited through.
+fn clearing(look: &[Window]) -> Next<bool> {
+    let dialogs: Vec<&Window> = look.iter().filter(|window| window.is_dialog()).collect();
+    if dialogs.is_empty() {
+        return Next::Answer(false);
+    }
+    for button in [LINKS_PROMPT_BUTTON, "Disable Macros"] {
+        if dialogs.iter().any(|window| window.has(button)) {
+            return Next::Press(
+                Press {
+                    button,
+                    dialog: Dialog::Any,
+                },
+                true,
+            );
+        }
+    }
+    Next::Wait
+}
+
+/// Clear the way to a workbook opened clean by [`clearing`]'s rule, before
+/// anything is asked about its cells, looking every `pause`. A dialog the
+/// rule does not know, still up after ten looks (five seconds at [`EVERY`]),
+/// is no answer, and says what it was.
+fn cleared(screen: &mut impl Screen, pause: std::time::Duration) -> Result<(), String> {
+    for _ in 0..3 {
+        match until(10, pause, screen, clearing)? {
+            Waited::Answered(false) => return Ok(()),
+            Waited::Answered(true) => {}
+            Waited::GaveUp { last } => {
+                return Err(format!(
+                    "a dialog stood over the workbook: {}",
+                    described(&last)
+                ));
+            }
+        }
+    }
+    Err("a dialog stood over the workbook after three were answered".to_owned())
 }
 
 /// The rule for putting Excel away: answer each dialog with the first of
@@ -1102,6 +1164,44 @@ mod tests {
         assert_eq!(
             enabling(&[dialog("", &[OFFER], &["Yes", "No"])]),
             Next::Wait
+        );
+    }
+
+    /// Before cells are asked about, the prompt about links is answered
+    /// Don't Update and the macros dialog Disable Macros, one at a time, and a
+    /// look with no dialog in it is clear. A dialog with neither button is
+    /// waited through, and still up at the end of the wait is no answer.
+    #[test]
+    fn the_links_prompt_and_the_macros_dialog_are_answered_before_cells_are_asked_about() {
+        const LINKS: &str =
+            "This workbook contains links to one or more external sources that could be unsafe.";
+        let links = dialog("", &[LINKS], &["Don't Update", "Update"]);
+        let macros = dialog("", &[], &["Disable Macros", "Enable Macros"]);
+        let mut screen = Scripted::showing(&[
+            vec![links.clone(), document("case")],
+            vec![macros, document("case")],
+            vec![document("case")],
+        ]);
+
+        assert_eq!(cleared(&mut screen, NO_PAUSE), Ok(()));
+        let pressed: Vec<&str> = screen.pressed.iter().map(|press| press.button).collect();
+        assert_eq!(pressed, ["Don't Update", "Disable Macros"]);
+
+        assert_eq!(
+            clearing(&[links]),
+            Next::Press(
+                Press {
+                    button: "Don't Update",
+                    dialog: Dialog::Any
+                },
+                true
+            )
+        );
+        assert_eq!(clearing(&[document("case")]), Next::Answer(false));
+        let mut stuck = Scripted::showing(&[vec![dialog("Other", &[], &["OK"]), document("case")]]);
+        assert!(
+            cleared(&mut stuck, NO_PAUSE).is_err_and(|why| why.contains("Other")),
+            "the dialog in the way is named"
         );
     }
 
