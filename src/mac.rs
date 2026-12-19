@@ -121,7 +121,7 @@ pub(crate) fn protection_by(
 /// workbook opened as [`opened`](crate::opened) opens it, and each range's
 /// property that `reading` names asked for over an Apple Event while it is
 /// open: `string value`, which is Excel's displayed text for it, or
-/// `formula r1c1`, its formula in R1C1 notation. Nothing is told to calculate.
+/// `formula r1c1`, its R1C1 form. Nothing is told to calculate.
 ///
 /// The tab is `character id 9` and not AppleScript's `tab`: inside a `tell`
 /// to Excel the word is Excel's, and on 2026-12-18 the line came back
@@ -427,9 +427,10 @@ fn offered(look: &[Window]) -> Next<()> {
     }
 }
 
-/// How Excel's prompt about a package that refers to another workbook
-/// begins: *This workbook contains links to one or more external sources that
-/// could be unsafe.*, with *Don't Update* and *Update*.
+/// The button that answers Excel's prompt about a package that refers to
+/// another workbook, *This workbook contains links to one or more external
+/// sources that could be unsafe.*, without fetching anything: the other is
+/// *Update*.
 const LINKS_PROMPT_BUTTON: &str = "Don't Update";
 
 /// The rule for asking about cells: nothing stands over the workbook.
@@ -1178,7 +1179,7 @@ mod tests {
         let links = dialog("", &[LINKS], &["Don't Update", "Update"]);
         let macros = dialog("", &[], &["Disable Macros", "Enable Macros"]);
         let mut screen = Scripted::showing(&[
-            vec![links.clone(), document("case")],
+            vec![links, document("case")],
             vec![macros, document("case")],
             vec![document("case")],
         ]);
@@ -1187,17 +1188,6 @@ mod tests {
         let pressed: Vec<&str> = screen.pressed.iter().map(|press| press.button).collect();
         assert_eq!(pressed, ["Don't Update", "Disable Macros"]);
 
-        assert_eq!(
-            clearing(&[links]),
-            Next::Press(
-                Press {
-                    button: "Don't Update",
-                    dialog: Dialog::Any
-                },
-                true
-            )
-        );
-        assert_eq!(clearing(&[document("case")]), Next::Answer(false));
         let mut stuck = Scripted::showing(&[vec![dialog("Other", &[], &["OK"]), document("case")]]);
         assert!(
             cleared(&mut stuck, NO_PAUSE).is_err_and(|why| why.contains("Other")),

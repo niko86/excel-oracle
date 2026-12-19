@@ -73,8 +73,7 @@ Windows reads its `Text` through COM.
 ## Asking a cell's R1C1 form
 
 `r1c1(package, cells)` opens the package and answers, for each cell named on
-its first sheet, the cell's formula in R1C1 notation, as Excel's `FormulaR1C1`
-gives it: beginning with `=`, in the language of macros, so function names are
+its first sheet, the cell's R1C1 form, as Excel's `FormulaR1C1` gives it: beginning with `=`, in the language of macros, so function names are
 English whatever language Office shows. Two cells holding one formula copied
 have one R1C1 form, which is the question a tool that groups formulas has to
 ask. A cell holding a constant gives the constant, and an empty cell gives

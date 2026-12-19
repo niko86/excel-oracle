@@ -91,7 +91,7 @@ pub struct Protection {
 pub(crate) enum Reading {
     /// What [`shown`] answers: the text Excel displays.
     Shown,
-    /// What [`r1c1`] answers: the formula in R1C1 notation.
+    /// What [`r1c1`] answers: the cell's R1C1 form.
     R1c1,
 }
 
@@ -501,7 +501,13 @@ pub fn asked_protection(
 /// about no answer: `None` to skip, as for [`asked`]. A package Excel would
 /// not open clean is an answer, and comes back as its verdict.
 pub fn asked_shown(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
-    match shown(package, cells) {
+    asked_cells(shown(package, cells))
+}
+
+/// What a question about cells comes to under the skip-or-require policy:
+/// the answer, a verdict that is one, or `None` to skip.
+fn asked_cells(said: Result<Vec<String>, Verdict>) -> Option<Result<Vec<String>, Verdict>> {
+    match said {
         Ok(read) => Some(Ok(read)),
         Err(verdict) => decided(verdict, required()).map(Err),
     }
@@ -511,10 +517,7 @@ pub fn asked_shown(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>,
 /// about no answer: `None` to skip, as for [`asked`]. A package Excel would
 /// not open clean is an answer, and comes back as its verdict.
 pub fn asked_r1c1(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
-    match r1c1(package, cells) {
-        Ok(read) => Some(Ok(read)),
-        Err(verdict) => decided(verdict, required()).map(Err),
-    }
+    asked_cells(r1c1(package, cells))
 }
 
 /// Ask the oracle to run `function` in `package`, and say what a test should

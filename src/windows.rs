@@ -256,7 +256,7 @@ pub(crate) fn protection_by(
 /// script as [`opened_by`]'s, the control first, and once the package has
 /// opened each range's property that `reading` names, one line each after the
 /// verdict's: `Text`, which is what Excel displays in it, or `FormulaR1C1`,
-/// its formula in R1C1 notation. Nothing is told to calculate. A range COM
+/// its R1C1 form. Nothing is told to calculate. A range COM
 /// will not answer for says so on its line with no tab, which
 /// [`answers_in`] then refuses by the cell's name.
 pub(crate) fn cells_by(
