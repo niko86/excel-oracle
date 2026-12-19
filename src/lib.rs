@@ -8,9 +8,10 @@
 //! one judge a tool does not supply for itself.
 //!
 //! [`opened`] answers [`Verdict::Clean`], [`Verdict::Repair`] or
-//! [`Verdict::Unavailable`]. [`protection`] and [`shown`] open a package the
-//! same way and, once Excel holds it open clean, ask what Excel makes of some
-//! of its cells; short of a clean open they answer the verdict instead.
+//! [`Verdict::Unavailable`]. [`protection`], [`shown`] and [`r1c1`] open a
+//! package the same way and, once Excel holds it open clean, ask what Excel
+//! makes of some of its cells; short of a clean open they answer the verdict
+//! instead.
 //! Unavailable is not a failure: a machine with no Excel, or an operating
 //! system with no backend here, cannot answer, and a suite that cannot be run
 //! is not a suite that has failed. Setting [`REQUIRE`] to `require` turns that
@@ -81,6 +82,45 @@ pub struct Protection {
     pub locked: bool,
     /// Whether the cell's formula is hidden on a protected sheet.
     pub hidden: bool,
+}
+
+/// Which text of a cell a question about cells asks Excel for. Each is asked
+/// for the same way and comes back the same way, one line a cell, so the
+/// backends ask for either with one script and [`shown_in`]'s reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// What [`shown`] answers: the text Excel displays.
+    Shown,
+    /// What [`r1c1`] answers: the cell's R1C1 form.
+    R1c1,
+}
+
+impl Reading {
+    /// The range's property that gives it, as the Mac's Apple Events name it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn apple_event(self) -> &'static str {
+        match self {
+            Reading::Shown => "string value",
+            Reading::R1c1 => "formula r1c1",
+        }
+    }
+
+    /// The range's property that gives it, as COM names it on Windows.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn com(self) -> &'static str {
+        match self {
+            Reading::Shown => "Text",
+            Reading::R1c1 => "FormulaR1C1",
+        }
+    }
+
+    /// What it is, as a message about a line that does not give it says.
+    fn what(self) -> &'static str {
+        match self {
+            Reading::Shown => "what Excel shows",
+            Reading::R1c1 => "its R1C1 form",
+        }
+    }
 }
 
 /// What Excel said when asked to run a function, once it held the package
@@ -200,7 +240,21 @@ pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Ver
 /// A package Excel will not open clean has no answer to give, and comes back
 /// as the verdict it got instead.
 pub fn shown(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
-    backend::shown_by(&Where::installed(), package, cells)
+    backend::cells_by(&Where::installed(), package, cells, Reading::Shown)
+}
+
+/// Ask Excel to open `package` and say, for each of `cells` on its first
+/// sheet, the cell's R1C1 form: its formula as Excel's `FormulaR1C1` gives it,
+/// beginning with `=`, in R1C1 notation and in the language of macros, so
+/// that function names are English whatever language Office shows. A cell
+/// holding no formula gives its constant, and an empty cell gives nothing.
+///
+/// Two cells whose formulas are one formula copied have one R1C1 form, so a
+/// tool that groups formulas can hold its grouping to this. A package Excel
+/// will not open clean has no answer to give, and comes back as the verdict it
+/// got instead.
+pub fn r1c1(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
+    backend::cells_by(&Where::installed(), package, cells, Reading::R1c1)
 }
 
 /// Ask Excel to open `package`, enable its macros, run `function`, and say
@@ -288,7 +342,7 @@ fn without_question(words: &str) -> Option<&str> {
 /// than answering.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod none {
-    use super::{Protection, Ran, Verdict, Where};
+    use super::{Protection, Ran, Reading, Verdict, Where};
     use std::path::Path;
 
     const NO_BACKEND: &str = "there is no oracle backend for this platform";
@@ -305,10 +359,11 @@ mod none {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
 
-    pub(crate) fn shown_by(
+    pub(crate) fn cells_by(
         _at: &Where,
         _package: &Path,
         _cells: &[&str],
+        _reading: Reading,
     ) -> Result<Vec<String>, Verdict> {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
@@ -392,7 +447,19 @@ pub fn protections(said: &str, cells: &[&str]) -> Result<Vec<Protection>, String
 /// about, or a line with no tab after the cell, is no answer, and what was said
 /// comes back with it. A shown text with a line break in it would read as two
 /// lines, which is why the cells asked about are ones that hold none.
+///
+/// What a backend prints about R1C1 forms is read the same way.
 pub fn shown_in(said: &str, cells: &[&str]) -> Result<Vec<String>, String> {
+    answers_in(said, cells, Reading::Shown)
+}
+
+/// [`shown_in`]'s reading, for either of the texts a [`Reading`] names, so
+/// that a line it cannot read says which was asked for.
+pub(crate) fn answers_in(
+    said: &str,
+    cells: &[&str],
+    reading: Reading,
+) -> Result<Vec<String>, String> {
     cells
         .iter()
         .map(|cell| {
@@ -403,7 +470,7 @@ pub fn shown_in(said: &str, cells: &[&str]) -> Result<Vec<String>, String> {
                 .ok_or_else(|| format!("nothing was said about {cell}, in: {said}"))?;
             match line.split_once('\t') {
                 Some((_, text)) => Ok(text.to_owned()),
-                None => Err(format!("'{line}' is not a cell and what Excel shows")),
+                None => Err(format!("'{line}' is not a cell and {}", reading.what())),
             }
         })
         .collect()
@@ -434,10 +501,23 @@ pub fn asked_protection(
 /// about no answer: `None` to skip, as for [`asked`]. A package Excel would
 /// not open clean is an answer, and comes back as its verdict.
 pub fn asked_shown(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
-    match shown(package, cells) {
+    asked_cells(shown(package, cells))
+}
+
+/// What a question about cells comes to under the skip-or-require policy:
+/// the answer, a verdict that is one, or `None` to skip.
+fn asked_cells(said: Result<Vec<String>, Verdict>) -> Option<Result<Vec<String>, Verdict>> {
+    match said {
         Ok(read) => Some(Ok(read)),
         Err(verdict) => decided(verdict, required()).map(Err),
     }
+}
+
+/// Ask the oracle for the R1C1 form of `cells`, and say what a test should do
+/// about no answer: `None` to skip, as for [`asked`]. A package Excel would
+/// not open clean is an answer, and comes back as its verdict.
+pub fn asked_r1c1(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
+    asked_cells(r1c1(package, cells))
 }
 
 /// Ask the oracle to run `function` in `package`, and say what a test should
@@ -519,6 +599,21 @@ pub const CONTROL: &[u8] = include_bytes!("../control/control.xlsx");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line about R1C1 forms is read as a line about what Excel shows is,
+    /// and a line it cannot read says it was an R1C1 form that was asked for,
+    /// so a failure points at the question that was put.
+    #[test]
+    fn a_line_about_r1c1_forms_that_cannot_be_read_says_what_was_asked() {
+        let read = answers_in("A1\t=RC[-5]*2\r\nB1\t\n", &["B1", "A1"], Reading::R1c1);
+        assert_eq!(read, Ok(vec![String::new(), "=RC[-5]*2".to_owned()]));
+
+        let unread = answers_in("A1 unanswered\n", &["A1"], Reading::R1c1);
+        assert!(
+            unread.is_err_and(|why| why.ends_with("is not a cell and its R1C1 form")),
+            "the reading names the R1C1 form"
+        );
+    }
 
     /// The one line each backend prints is read the same way, whichever
     /// printed it: the word decides, and what follows it is Excel's own

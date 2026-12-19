@@ -12,8 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use excel_oracle::{
-    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_ran, asked_shown, decided,
-    opened, opened_by, protections, ran, requires, shown_in,
+    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_r1c1, asked_ran, asked_shown,
+    decided, opened, opened_by, protections, ran, requires, shown_in,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -177,6 +177,39 @@ fn what_excel_shows_in_the_controls_cells_is_their_text() {
                 "1".to_owned(),
                 "hello".to_owned(),
                 "-3".to_owned(),
+                String::new()
+            ])
+        );
+    }
+}
+
+/// The control with formulas written into it by xlsplice 0.1.10, as the
+/// README's "Asking a cell's R1C1 form" says: `A1*2` over `F1:F3` as one
+/// shared formula, and `SUM($A$1:A2)` in `G1`.
+const FORMULAS: &[u8] = include_bytes!("../control/formulas.xlsx");
+
+/// The R1C1 form Excel gives the formula cells of [`FORMULAS`], and of a
+/// constant and an empty cell beside them. The expected forms are worked from
+/// Excel's R1C1 notation by hand: `A1` seen from column F is five columns
+/// left on the same row, `RC[-5]`, and every cell of the shared formula has
+/// that one form; `$A$1:A2` seen from `G1` is `R1C1:R[1]C[-6]`. A constant
+/// gives itself, and an empty cell nothing. `shown` would give `2` in `F1`,
+/// so a backend asking for the displayed text in place of the formula fails
+/// here.
+#[test]
+#[ignore = "drives Excel"]
+fn the_r1c1_form_of_each_cell_is_its_formula_in_r1c1_notation() {
+    let package = Copied::written("r1c1", "formulas.xlsx", FORMULAS);
+
+    if let Some(said) = asked_r1c1(&package.path, &["F1", "F2", "F3", "G1", "A1", "E1"]) {
+        assert_eq!(
+            said,
+            Ok(vec![
+                "=RC[-5]*2".to_owned(),
+                "=RC[-5]*2".to_owned(),
+                "=RC[-5]*2".to_owned(),
+                "=SUM(R1C1:R[1]C[-6])".to_owned(),
+                "1".to_owned(),
                 String::new()
             ])
         );

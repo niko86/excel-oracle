@@ -70,6 +70,35 @@ formulas has to ask. A package Excel will not open clean answers its
 `asked`. The Mac reads each range's `string value` over an Apple Event, and
 Windows reads its `Text` through COM.
 
+## Asking a cell's R1C1 form
+
+`r1c1(package, cells)` opens the package and answers, for each cell named on
+its first sheet, the cell's R1C1 form, as Excel's `FormulaR1C1` gives it: beginning with `=`, in the language of macros, so function names are
+English whatever language Office shows. Two cells holding one formula copied
+have one R1C1 form, which is the question a tool that groups formulas has to
+ask. A cell holding a constant gives the constant, and an empty cell gives
+nothing. A package Excel will not open clean answers its `Verdict`.
+`asked_r1c1` puts it under the same skip-or-require policy as `asked`. The
+Mac reads each range's `formula r1c1` over an Apple Event, and Windows reads
+its `FormulaR1C1` through COM.
+
+On the Mac, before `protection`, `shown` or `r1c1` asks anything, two
+dialogs that may stand over a package opened clean are answered: the prompt
+about links to other workbooks, *Don't Update*, so the package's own values
+are kept and nothing is fetched, and the macros dialog, *Disable Macros*.
+While either is up Excel answers no question about a range. Windows opens
+with `AskToUpdateLinks` off, so the prompt about links never comes up there.
+
+Its case opens `control/formulas.xlsx`, which is the control with formulas
+written into it by xlsplice 0.1.10, so that the displayed text and the R1C1
+form differ:
+
+```
+cp control/control.xlsx control/formulas.xlsx
+xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!F1:F3' 'A1*2'
+xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
+```
+
 ## The variables
 
 - **`EXCEL_ORACLE=require`.** On a machine with no Excel, or on a platform with no
