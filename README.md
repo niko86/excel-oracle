@@ -83,6 +83,13 @@ nothing. A package Excel will not open clean answers its `Verdict`.
 Mac reads each range's `formula r1c1` over an Apple Event, and Windows reads
 its `FormulaR1C1` through COM.
 
+On the Mac, before `protection`, `shown` or `r1c1` asks anything, two
+dialogs that may stand over a package opened clean are answered: the prompt
+about links to other workbooks, *Don't Update*, so the package's own values
+are kept and nothing is fetched, and the macros dialog, *Disable Macros*.
+While either is up Excel answers no question about a range. Windows opens
+with `AskToUpdateLinks` off, so the prompt about links never comes up there.
+
 Its case opens `control/formulas.xlsx`, which is the control with formulas
 written into it by xlsplice 0.1.10, so that the displayed text and the R1C1
 form differ:
