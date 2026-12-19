@@ -105,8 +105,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CONTROL, Protection, Ran, Verdict, Where, answered_clean, load_failure, protections, ran_from,
-    read, shown_in, tracing,
+    CONTROL, Protection, Ran, Reading, Verdict, Where, answered_clean, answers_in, load_failure,
+    protections, ran_from, read, tracing,
 };
 
 /// How long a window may stay up before the [`Guard`] takes it for one
@@ -252,24 +252,32 @@ pub(crate) fn protection_by(
     answered_clean(read(verdict.trim()), || protections(rest, cells))
 }
 
-/// [`shown`](crate::shown) on Windows: the same script as [`opened_by`]'s, the
-/// control first, and once the package has opened each range's `Text`, which
-/// is what Excel displays in it, one line each after the verdict's. Nothing is
-/// told to calculate. A range COM will not answer for says so on its line with
-/// no tab, which [`shown_in`] then refuses by the cell's name.
-pub(crate) fn shown_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
+/// [`shown`](crate::shown) and [`r1c1`](crate::r1c1) on Windows: the same
+/// script as [`opened_by`]'s, the control first, and once the package has
+/// opened each range's property that `reading` names, one line each after the
+/// verdict's: `Text`, which is what Excel displays in it, or `FormulaR1C1`,
+/// its formula in R1C1 notation. Nothing is told to calculate. A range COM
+/// will not answer for says so on its line with no tab, which
+/// [`answers_in`] then refuses by the cell's name.
+pub(crate) fn cells_by(
+    at: &Where,
+    package: &Path,
+    cells: &[&str],
+    reading: Reading,
+) -> Result<Vec<String>, Verdict> {
     let listed: Vec<String> = cells.iter().map(|cell| format!("'{cell}'")).collect();
     let then = format!(
         r#"
             $sheet = $opened.Worksheets.Item(1)
             foreach ($cell in @({listed})) {{
                 try {{
-                    $said += "`n$cell`t" + $sheet.Range($cell).Text
+                    $said += "`n$cell`t" + $sheet.Range($cell).{property}
                 }} catch {{
                     $said += "`n$cell unanswered $($_.Exception.Message)"
                 }}
             }}"#,
-        listed = listed.join(", ")
+        listed = listed.join(", "),
+        property = reading.com()
     );
     let (said, _) = said_by(at, package, &then)?;
     // Trimmed at the start only: the last cell may show nothing, and its line
@@ -277,7 +285,7 @@ pub(crate) fn shown_by(at: &Where, package: &Path, cells: &[&str]) -> Result<Vec
     // line with no tab.
     let said = said.trim_start();
     let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
-    answered_clean(read(verdict.trim()), || shown_in(rest, cells))
+    answered_clean(read(verdict.trim()), || answers_in(rest, cells, reading))
 }
 
 /// The script that opens the control and then the package, and prints the one

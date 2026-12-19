@@ -27,6 +27,13 @@ opened the package as a workbook, in the cell's number format and Office's
 display language, with nothing calculated first.
 _Avoid_: value (a cell's value is what it holds, not what it displays)
 
+**R1C1 form**:
+What `r1c1` answers for a cell: its formula as Excel's `FormulaR1C1` gives
+it, in R1C1 notation and the language of macros, beginning with `=`. Two
+cells holding one formula copied have one R1C1 form. A cell holding a
+constant gives the constant, and an empty cell gives nothing.
+_Avoid_: formula (a formula is written in A1 notation, as the package holds it)
+
 **Control**:
 The package known to open clean, which a backend may open first to show that
 Excel and the session are working before a verdict on anything else is
