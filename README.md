@@ -170,15 +170,9 @@ xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
   - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;
   - `raises.xlsm`, whose `Probe` raises an error;
   - `needs-repair.xlsm`, the first with its worksheet's elements out of order;
+    and
   - `fails-to-load.xlsm`, a package whose module Visual Basic cannot load, such
-    as vbasplice's raw-chunk variant of the first;
-  - `shows-a-message.xlsm`, whose `ThisWorkbook` has a `Workbook_Open` that
-    shows `MsgBox "the guard should end this"`, and whose `Module1` holds
-    `Probe`. On Windows it is the window the guard does not answer, so it ends
-    Excel and the case holds that both `opened` and `ran` answer `Unavailable`
-    naming the window, with no Excel left running (#10). What the Mac does
-    with it is not yet known. It need not be saved by Excel: vbasplice's
-    fixture builder can write it with a purged project.
+    as vbasplice's raw-chunk variant of the first.
 
   Excel writes its user's name into what it saves, so keep the directory
   outside every repository. Unset, those cases skip.
@@ -216,8 +210,11 @@ opens meanwhile.
 
 On Windows the same cases run with `cargo test -- --ignored --test-threads=1`.
 The Windows backend opens the control first, to prove that the application
-and the session are working, and its cases also ask whether a window the
-guard does not answer ends Excel. Word's control and
+and the session are working. Three more cases are compiled only there. One of
+them opens `control/shows-a-message.xlsm`, whose `Workbook_Open` shows a
+message box, and holds that a window the guard does not answer ends Excel and
+is named (#10). vbasplice's fixture builder wrote that package, and Excel
+never saved it. What the Mac does with it is not yet known. Word's control and
 `control/needs-repair.docx` are asked there as on the Mac; Word there only
 throws over the repair case, so its verdict carries no words (#26).
 
