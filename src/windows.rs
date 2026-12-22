@@ -97,7 +97,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,8 +105,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::{
-    CONTROL, Protection, Ran, Reading, Verdict, Where, answered_clean, answers_in, load_failure,
-    protections, ran_from, read, tracing,
+    Application, Control, Protection, Ran, Reading, Verdict, Where, answered_clean, answers_in,
+    load_failure, protections, ran_from, read, tracing,
 };
 
 /// How long a window may stay up before the [`Guard`] takes it for one
@@ -137,6 +137,9 @@ const VISUAL_BASIC: &str = "Microsoft Visual Basic";
 const EXCEL_WINDOW: &str = "XLMAIN";
 
 pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
+    if Application::of(package) == Ok(Application::Word) {
+        return Verdict::Unavailable("nothing here asks Word on Windows yet (#26)".to_owned());
+    }
     match said_by(at, package, "") {
         Err(verdict) => verdict,
         Ok((said, _)) => read(said.trim()),
@@ -162,7 +165,7 @@ fn said_by(at: &Where, package: &Path, then: &str) -> Result<(String, Option<Str
     // The control is written out fresh for each asking, into a directory of
     // its own: Excel writes an owner file beside a workbook it opens, and two
     // cases running alongside each other must not share one.
-    let control = Control::written().map_err(|why| {
+    let control = Control::written(Application::Excel).map_err(|why| {
         Verdict::Unavailable(format!("the control package could not be written: {why}"))
     })?;
 
@@ -903,43 +906,6 @@ fn ran_said(said: &str, would_not_load: Option<&str>) -> Result<Ran, Verdict> {
     })
 }
 
-/// The control package, written where Excel can open it, and taken away
-/// with the directory it was written into when this is dropped.
-struct Control {
-    dir: PathBuf,
-    path: PathBuf,
-}
-
-impl Control {
-    /// [`CONTROL`]'s bytes, in a directory no other asking shares: this
-    /// process's, and numbered within it.
-    fn written() -> std::io::Result<Self> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-        let dir = std::env::temp_dir().join(format!(
-            "excel-oracle-control-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("control.xlsx");
-        let control = Control { dir, path };
-        std::fs::write(&control.path, CONTROL)?;
-        Ok(control)
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for Control {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,7 +936,7 @@ mod tests {
     fn a_package_that_needed_repair_answers_repair() {
         assert_eq!(
             ran_said("repair Excel cannot open the file\r\n", None),
-            Err(Verdict::Repair)
+            Err(Verdict::Repair(None))
         );
     }
 
@@ -1023,7 +989,7 @@ mod tests {
                 "repair Excel cannot open the file\r\n",
                 Some(WILL_NOT_LOAD_WORDS)
             ),
-            Err(Verdict::Repair)
+            Err(Verdict::Repair(None))
         );
     }
 
@@ -1213,7 +1179,7 @@ mod tests {
         let said = "repair Excel cannot open the file";
 
         assert_eq!(held_elsewhere(said, Path::new("a.xlsm"), || false), None);
-        assert_eq!(read(said), Verdict::Repair);
+        assert_eq!(read(said), Verdict::Repair(None));
     }
 
     /// Only a throw is explained, and only a throw asks whether the package
@@ -1251,7 +1217,7 @@ mod tests {
     fn a_package_open_for_writing_elsewhere_is_held_until_let_go() {
         use std::os::windows::fs::OpenOptionsExt;
 
-        let control = Control::written().expect("a file to hold");
+        let control = Control::written(Application::Excel).expect("a file to hold");
         assert!(!held(control.path()), "nothing holds it yet");
         let holder = std::fs::OpenOptions::new()
             .read(true)

@@ -1,14 +1,16 @@
-# excel-oracle
+# office-oracle
 
-A real Excel, asked whether it opens a package clean, demands a repair, or
-cannot be asked at all. It is test support for tools that write Excel
-packages, and is not published to crates.io.
+A real Excel or Word, asked whether it opens a package clean, demands a
+repair, or cannot be asked at all. It is test support for tools that write
+Office packages, and is not published to crates.io.
 
-A tool can hold what it wrote against bytes its own tests spell out. Only
-Excel can say whether Excel will open the result without complaint, so the
-tools ask it through this crate. On a Mac it hands Excel the package through
-LaunchServices and reads the verdict off the screen. On Windows it drives
-Excel through COM. `docs/adr/0001-the-oracle-hands-excel-the-file-and-reads-the-screen.md`
+A tool can hold what it wrote against bytes its own tests spell out. Only the
+Office application can say whether it will open the result without complaint,
+so the tools ask it through this crate, or through its command from a test
+suite in another language. On a Mac it hands the application the package
+through LaunchServices and reads the verdict off the screen. On Windows it
+drives Excel through COM, and does not ask Word yet (#26).
+`docs/adr/0001-the-oracle-hands-excel-the-file-and-reads-the-screen.md`
 says why the Mac backend works the way it does, and `src/windows.rs` covers the Windows backend.
 
 ## Using it
@@ -18,7 +20,7 @@ behaviour is part of what a verdict means:
 
 ```toml
 [dev-dependencies]
-excel-oracle = { git = "https://github.com/niko86/excel-oracle", rev = "…" }
+office-oracle = { git = "https://github.com/niko86/office-oracle", rev = "…" }
 ```
 
 Each case asks the oracle and skips when there is no answer:
@@ -28,19 +30,67 @@ Each case asks the oracle and skips when there is no answer:
 #[ignore = "drives Excel"]
 fn what_we_wrote_opens_clean() {
     let package = write_something();
-    if let Some(said) = excel_oracle::asked(&package) {
-        assert_eq!(said, excel_oracle::Verdict::Clean);
+    if let Some(said) = office_oracle::asked(&package) {
+        assert_eq!(said, office_oracle::Verdict::Clean);
     }
 }
 ```
 
-Every case that drives Excel is `#[ignore]`d. Driving a GUI application needs
-a logged-in session, and on a Mac it has Excel to itself while it runs. So the
+`Verdict::Repair` carries the words the application showed, or `None` where it
+showed none, as on Windows, where Excel only throws. They are in Office's
+display language, so a test that must hold in any language matches
+`Verdict::Repair(_)`.
+
+Every case that drives an application is `#[ignore]`d. Driving a GUI
+application needs a logged-in session, and on a Mac it has the application to
+itself while it runs. So the
 cases run only when someone asks for them, one at a time:
 
 ```
-EXCEL_ORACLE=require cargo test -- --ignored --test-threads=1
+OFFICE_ORACLE=require cargo test -- --ignored --test-threads=1
 ```
+
+## Asking about a Word package
+
+`opened` and `asked` choose the application by the package's extension:
+`.docx` asks Word, and anything else asks Excel. Word opens the control
+package first, so that what it then says is about the package and not about
+Word. It answers `Repair` for a package it offers to recover, and for one it
+cannot open at all, such as one whose document is not well-formed XML. The
+backend knows Word's dialogs by their English words, so a damaged package in a
+Word set to another language answers `Unavailable` after ninety seconds, naming
+the dialog.
+
+Word forgives more than the schema does. `control/word_packages.py` lists the
+elements out of order that it was seen to open without a word.
+
+## The command
+
+`office-oracle opened <package>` asks the same question from a test suite in
+any language:
+
+```
+cargo install --git https://github.com/niko86/office-oracle --rev <rev> --locked
+office-oracle opened report.docx
+```
+
+`.docx` asks Word, and `.xlsx` and `.xlsm` ask Excel. It prints one line and
+exits to match:
+
+| Verdict | Line | Exit |
+|---|---|---|
+| Clean | `clean` | 0 |
+| Repair | `repair` or `repair: <the words>` | 1 |
+| Unavailable | `unavailable: <why>` | 2 |
+
+A command it cannot act on (another extension, no package or more than one, a
+question it does not know, a path with no package at it) prints a sentence on
+stderr, nothing on stdout, and exits 64.
+
+It only reports. It does not read `OFFICE_ORACLE`: whether `unavailable` is a
+skip or a failure is the caller's to decide, under a variable it names itself.
+`docs/adr/0004-the-command-reports-and-its-caller-decides-about-a-skip.md`
+says why.
 
 ## Asking which code ran
 
@@ -101,15 +151,17 @@ xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
 
 ## The variables
 
-- **`EXCEL_ORACLE=require`.** On a machine with no Excel, or on a platform with no
+- **`OFFICE_ORACLE=require`.** On a machine without the application, or on a platform with no
   backend, a case skips and prints why. Setting this turns the skip into a
   failure, for the machine where the oracle is meant to run. There, an oracle
   that cannot answer means the harness is broken, not that the machine is the
   wrong one. Export it: a variable set on a line of its own never reaches the
   test process, so `require` would be off and the skips would look like verdicts.
-- **`EXCEL_ORACLE_TRACE`.** Set to anything, it prints what Excel was seen to
+  It was called `EXCEL_ORACLE` before the crate asked Word, and a run that
+  sets only that name fails and says so.
+- **`OFFICE_ORACLE_TRACE`.** Set to anything, it prints what the application was seen to
   do. Start here when a case times out. On the Mac that is every look that
-  differed from the one before: each window Excel had up, its title, its
+  differed from the one before: each window it had up, its title, its
   kind, its words and its buttons. On Windows it is each window Excel put up,
   and what the guard did about it.
 - **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
@@ -136,10 +188,13 @@ Accessibility). Without it every case skips and names the permission.
 
 ## Its own tests
 
-`cargo test` runs everything that needs no Excel: the reading of what a backend
+`cargo test` runs everything that needs no Office: the reading of what a backend
 printed, and the skip and require policy. CI runs only that, as one Linux job.
 `cargo test -- --ignored` also asks Excel whether the control package opens
-clean. The Windows backend opens the control first, to prove that Excel and
+clean, and on the Mac asks Word about its control and about
+`control/needs-repair.docx`, both written by `control/word_packages.py` and
+never saved by Word. `cargo test -- --ignored word` runs Word's cases alone.
+The Windows backend opens the control first, to prove that Excel and
 the session are working. With `EXCEL_ORACLE_PACKAGES` set, it also asks `ran`
 about each package there, and whether a package with macros opens clean. On
 Windows it also asks whether a window the guard does not answer ends Excel.

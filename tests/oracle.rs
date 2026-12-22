@@ -1,9 +1,9 @@
-//! The oracle's behaviour where no Excel is needed to see it — the skip, the
-//! require, the reading of what a backend printed — and one case that does
-//! need Excel, ignored like every case that drives it:
+//! The oracle's behaviour where no Office is needed to see it — the skip, the
+//! require, the reading of what a backend printed, a command misused — and the
+//! cases that do need Excel or Word, ignored like every case that drives one:
 //!
 //! ```text
-//! EXCEL_ORACLE=require cargo test -- --ignored --test-threads=1
+//! OFFICE_ORACLE=require cargo test -- --ignored --test-threads=1
 //! ```
 
 use std::io::BufRead;
@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use excel_oracle::{
-    CONTROL, Protection, REQUIRE, Ran, Verdict, Where, asked, asked_r1c1, asked_ran, asked_shown,
-    decided, opened, opened_by, protections, ran, requires, shown_in,
+use office_oracle::{
+    Application, CONTROL, Protection, REQUIRE, Ran, TRACE, Verdict, WORD_CONTROL, Where, asked,
+    asked_r1c1, asked_ran, asked_shown, decided, opened, opened_by, protections, ran, requires,
+    shown_in,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -31,7 +32,7 @@ impl Copied {
     /// `bytes`, written out as `file` in a directory named for `name`.
     fn written(name: &str, file: &str, bytes: &[u8]) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("excel-oracle-test-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("office-oracle-test-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory for the test");
         let path = dir.join(file);
         std::fs::write(&path, bytes).expect("the package, written out");
@@ -82,7 +83,7 @@ fn no_oracle_is_a_skip_that_says_why_rather_than_a_failure() {
 /// the harness has broken rather than the machine being the wrong one, and
 /// the environment says so.
 #[test]
-#[should_panic(expected = "EXCEL_ORACLE=require, and the oracle could not answer")]
+#[should_panic(expected = "OFFICE_ORACLE=require, and the oracle could not answer")]
 fn requiring_an_oracle_turns_absence_into_a_failure() {
     decided(
         Verdict::Unavailable("Excel is not installed".to_owned()),
@@ -305,7 +306,7 @@ fn a_package_excel_must_repair_answers_repair_and_runs_nothing() {
     };
 
     if let Some(said) = asked_ran(&package, "Probe") {
-        assert_eq!(said, Err(Verdict::Repair));
+        assert!(matches!(said, Err(Verdict::Repair(_))), "{said:?}");
     }
 }
 
@@ -377,7 +378,7 @@ fn a_module_that_will_not_load_answers_failed_with_what_visual_basic_said() {
 /// before it decides whether one was there before (#20).
 ///
 /// ```text
-/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture a_window_the_guard
+/// OFFICE_ORACLE=require cargo test --test oracle -- --ignored --nocapture a_window_the_guard
 /// ```
 #[test]
 #[ignore = "drives Excel"]
@@ -491,7 +492,7 @@ fn gone_within(within: Duration) -> bool {
 /// them.
 ///
 /// ```text
-/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --nocapture on_windows
+/// OFFICE_ORACLE=require cargo test --test oracle -- --ignored --nocapture on_windows
 /// ```
 #[test]
 #[ignore = "drives Excel"]
@@ -527,7 +528,7 @@ fn on_windows_each_package_answers_and_what_it_said_is_printed() {
         "a function that is not there is a failure: {:?}",
         answers[2]
     );
-    assert_eq!(answers[3], Err(Verdict::Repair));
+    assert_eq!(answers[3], Err(Verdict::Repair(None)));
 }
 
 /// The variable naming a package someone has opened by hand, by
@@ -547,7 +548,7 @@ const HELD: &str = "EXCEL_ORACLE_HELD";
 /// about as it is held. Windows only; the Mac is #18.
 ///
 /// ```text
-/// EXCEL_ORACLE=require cargo test --test oracle -- --ignored --test-threads=1 --nocapture open_elsewhere
+/// OFFICE_ORACLE=require cargo test --test oracle -- --ignored --test-threads=1 --nocapture open_elsewhere
 /// ```
 #[test]
 #[ignore = "drives Excel"]
@@ -583,9 +584,8 @@ fn a_package_open_elsewhere_never_answers_repair() {
 /// is not about the package being open elsewhere, such as no Excel at all,
 /// goes to `decided`, which skips or, under `require`, fails.
 fn never_repair(question: &str, said: Result<Ran, Verdict>) {
-    assert_ne!(
-        said,
-        Err(Verdict::Repair),
+    assert!(
+        !matches!(said, Err(Verdict::Repair(_))),
         "{question}: a package open elsewhere is not a package Excel must repair"
     );
     if let Err(Verdict::Unavailable(why)) = said {
@@ -646,4 +646,178 @@ impl Drop for Holder {
         drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
+}
+
+/// A run that still sets the variable's old name would skip where it means
+/// to fail, and every skip would look like a verdict, so the first question
+/// of such a run fails and says what to set instead. The question here is
+/// one refused before any application is asked, and it is asked in a second
+/// run of this test, because the environment is the process's own.
+#[test]
+fn a_run_that_sets_only_the_old_variable_fails_and_names_the_new_one() {
+    const ASKING: &str = "OFFICE_ORACLE_TEST_ASKS";
+    if std::env::var_os(ASKING).is_some() {
+        let _ = asked_ran(Path::new("nowhere.xlsm"), "not a name");
+        return;
+    }
+    let again = |set: &[(&str, &str)]| {
+        let out = Command::new(std::env::current_exe().expect("this test's own path"))
+            .args([
+                "--exact",
+                "a_run_that_sets_only_the_old_variable_fails_and_names_the_new_one",
+                "--nocapture",
+            ])
+            .env_remove("OFFICE_ORACLE")
+            .env_remove("EXCEL_ORACLE")
+            .env(ASKING, "1")
+            .envs(set.iter().copied())
+            .output()
+            .expect("the test runs again");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let (passed, said) = again(&[("EXCEL_ORACLE", "require")]);
+    assert!(!passed, "the old name alone is a failure");
+    assert!(
+        said.contains("EXCEL_ORACLE is now OFFICE_ORACLE: set OFFICE_ORACLE instead"),
+        "{said}"
+    );
+    let (passed, said) = again(&[("EXCEL_ORACLE", "require"), ("OFFICE_ORACLE", "skip")]);
+    assert!(passed, "the new name is the one read: {said}");
+}
+
+/// The control with a table whose cell ends in a table and not a paragraph,
+/// written by `control/word_packages.py`.
+const WORD_NEEDS_REPAIR: &[u8] = include_bytes!("../control/needs-repair.docx");
+
+/// The Word control is what the Word backend trusts to prove a session is
+/// working, so it is held to opening clean, through the library and through
+/// the command. Each opens it twice over, as the control and as the subject.
+#[test]
+#[ignore = "drives Word"]
+fn the_word_control_opens_clean() {
+    let package = Copied::written("word-clean", "control.docx", WORD_CONTROL);
+
+    let Some(said) = asked(&package.path) else {
+        return;
+    };
+    assert_eq!(said, Verdict::Clean, "the control must open clean");
+    assert_eq!(
+        commanded(&["opened".as_ref(), package.path.as_os_str()]),
+        (Some(0), "clean\n".to_owned(), String::new())
+    );
+}
+
+/// A Word package whose document has its elements out of order needs repair,
+/// and the verdict carries what Word for Mac 16.118 was seen to say of it on
+/// 2026-12-22, through the library and through the command. The words are an
+/// English Word's, which is the only one whose dialogs the backend knows.
+#[test]
+#[ignore = "drives Word"]
+fn a_word_package_with_its_elements_out_of_order_needs_repair() {
+    const SAYS: &str = "Word found unreadable content in needs-repair.docx. Do you want to \
+                        recover the contents of this document? If you trust the source of this \
+                        document, click Yes.";
+    let package = Copied::written("word-repair", "needs-repair.docx", WORD_NEEDS_REPAIR);
+
+    let Some(said) = asked(&package.path) else {
+        return;
+    };
+    assert_eq!(said, Verdict::Repair(Some(SAYS.to_owned())));
+    assert_eq!(
+        commanded(&["opened".as_ref(), package.path.as_os_str()]),
+        (Some(1), format!("repair: {SAYS}\n"), String::new())
+    );
+}
+
+/// Run the command, and give back its exit code, stdout and stderr.
+fn commanded(args: &[&std::ffi::OsStr]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_office-oracle"))
+        .args(args)
+        .env_remove(TRACE)
+        .output()
+        .expect("the command runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A command that cannot be acted on says why on stderr, prints nothing on
+/// stdout, where a caller reads the verdict, and exits 64 and not 2, which a
+/// caller would take for `unavailable`. No application is asked.
+#[test]
+fn a_command_that_cannot_be_acted_on_says_why_and_exits_64() {
+    let package = Copied::written("misused", "slides.pptx", b"");
+    let slides = package.path.to_str().expect("a path in UTF-8");
+    let gone = package.dir.join("gone.docx");
+    let gone = gone.to_str().expect("a path in UTF-8");
+    for (args, says) in [
+        (&[][..], "office-oracle opened <package>"),
+        (&["opened"], "office-oracle opened <package>"),
+        (&["closed", slides], "'closed'"),
+        (&["opened", slides, slides], "one package"),
+        (&["opened", slides], ".docx, .xlsx and .xlsm"),
+        (&["opened", gone], "gone.docx"),
+    ] {
+        let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
+        let (exit, out, err) = commanded(&args);
+        assert_eq!(exit, Some(64), "{args:?}: {err}");
+        assert_eq!(out, "", "{args:?}");
+        assert!(err.contains(says), "{args:?} says {says}: {err}");
+    }
+}
+
+/// The extension chooses the application, whatever its case, and one that
+/// chooses none is refused with the ones that do.
+#[test]
+fn a_packages_extension_chooses_the_application() {
+    for (name, application) in [
+        ("report.docx", Application::Word),
+        ("REPORT.DOCX", Application::Word),
+        ("book.xlsx", Application::Excel),
+        ("book.v2.xlsm", Application::Excel),
+    ] {
+        assert_eq!(Application::of(Path::new(name)), Ok(application), "{name}");
+    }
+    for name in ["slides.pptx", "docx", "report.docx.bak"] {
+        let refused = Application::of(Path::new(name)).expect_err(name);
+        assert!(refused.contains(".docx, .xlsx and .xlsm"), "{refused}");
+    }
+}
+
+/// Word says the same of a package it may not read as of one it cannot make
+/// sense of, so a package that cannot be read is no answer before Word is
+/// asked.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_word_package_that_cannot_be_read_is_no_answer() {
+    let said = opened_by(&Where::nowhere(), Path::new("/no/such/report.docx"));
+
+    let Verdict::Unavailable(why) = said else {
+        panic!("a package that is not there has no verdict: {said:?}")
+    };
+    assert!(why.contains("/no/such/report.docx cannot be read"), "{why}");
+}
+
+/// A Word package is Word's to answer for: a machine without Word says it is
+/// Word that is missing, and on Windows, where nothing asks Word yet (#26),
+/// Excel is not handed the package in its place.
+#[test]
+fn a_word_package_is_not_answered_for_by_excel() {
+    let package = Copied::written("no-word", "control.docx", WORD_CONTROL);
+
+    let Verdict::Unavailable(why) = opened_by(&Where::nowhere(), &package.path) else {
+        panic!("there is no Word there, so there is no verdict to be had")
+    };
+    assert!(
+        why.contains("Word is not installed")
+            || why.contains("asks Word on Windows yet")
+            || why.contains("no oracle backend"),
+        "{why}"
+    );
 }

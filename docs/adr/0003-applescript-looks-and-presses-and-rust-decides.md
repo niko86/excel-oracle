@@ -33,7 +33,7 @@ it puts half of each rule back in a script.
   changed. A press names its dialog by what the rule matched, its words or its
   title or the button alone, never by its place among the windows, and a press
   whose dialog has gone settles nothing: the screen is looked at again.
-- With `EXCEL_ORACLE_TRACE` set, each look that differs from the one before is
+- With `OFFICE_ORACLE_TRACE` set, each look that differs from the one before is
   printed, so a trace is everything Excel showed. A wait that runs out carries
   the last look, words and buttons included, in its reason.
 - Phrases are matched whatever their case, as AppleScript's `contains` matched

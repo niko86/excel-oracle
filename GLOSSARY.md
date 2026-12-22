@@ -1,17 +1,19 @@
-# excel-oracle
+# office-oracle
 
-Test support that asks a real Excel what it makes of a file another program
-wrote, so that a test can hold to Excel's answer and not to a guess at it.
+Test support that asks a real Excel or Word what it makes of a file another
+program wrote, so that a test can hold to its answer and not to a guess at it.
 
 ## Language
 
 **Package**:
-The file Excel is asked about: a workbook as it is on disk, such as an
-`.xlsx` or `.xlsm`.
-_Avoid_: file, workbook (a workbook is what Excel has open, once it has)
+The file the Office application is asked about, as it is on disk: a workbook
+such as an `.xlsx` or `.xlsm`, or a Word `.docx`.
+_Avoid_: file, workbook, document (those are what the application has open,
+once it has)
 
 **Verdict**:
-What Excel made of opening a package: clean, repair, or no answer and why.
+What the Office application made of opening a package: clean, repair with the
+words it showed, or no answer and why.
 _Avoid_: result, status, outcome
 
 **Failed**:
@@ -36,12 +38,12 @@ _Avoid_: formula (a formula is written in A1 notation, as the package holds it)
 
 **Control**:
 The package known to open clean, which a backend may open first to show that
-Excel and the session are working before a verdict on anything else is
+the application and the session are working before a verdict on anything else is
 believed.
 _Avoid_: fixture, baseline, sample
 
 **Look**:
-One reading of the screen: every window Excel is showing, with its title, its
+One reading of the screen: every window the application is showing, with its title, its
 kind, its words and its buttons.
 _Avoid_: snapshot, poll, scrape
 

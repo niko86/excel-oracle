@@ -1,5 +1,5 @@
-//! The Mac backend: Excel handed the package through LaunchServices, and the
-//! verdict read off the screen through System Events.
+//! The Mac backend: Excel or Word handed the package through LaunchServices,
+//! and the verdict read off the screen through System Events.
 //!
 //! ## Why Excel is driven the way it is
 //!
@@ -27,11 +27,18 @@
 //!
 //! ADR-0001 records how each of these was found.
 //!
+//! ## Word
+//!
+//! Word is driven the same way, by the same looks and presses. It differs in
+//! what it shows, which [`opening_in_word`] reads, and in opening the control
+//! first: Word says no more of a damaged package than that it *experienced an
+//! error trying to open the file*, which could be said of a broken session.
+//!
 //! ## Where the rules are
 //!
-//! AppleScript here only looks and presses. One fixed script, [`LOOK`], says
-//! what Excel is showing, and what that means is decided in Rust, by a rule
-//! for each stage: [`opening`], [`enabling`], [`loading`], [`offered`] and
+//! AppleScript here only looks and presses. One fixed script, [`looking`], says
+//! what the application is showing, and what that means is decided in Rust, by a rule
+//! for each stage: [`opening`], [`opening_in_word`], [`declined`], [`enabling`], [`loading`], [`offered`] and
 //! [`tidying`]. A rule is given a look and nothing else, so each is tested
 //! on every platform without an Excel. ADR-0003 records why.
 
@@ -39,56 +46,110 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::{
-    Protection, Ran, Reading, Verdict, WILL_NOT_LOAD_SAYS, Where, answered_clean, answers_in,
-    load_failure, protections, ran_from, tracing,
+    Application, Control, Protection, Ran, Reading, Verdict, WILL_NOT_LOAD_SAYS, Where,
+    answered_clean, answers_in, load_failure, protections, ran_from, tracing,
 };
 
-/// How long to wait for Excel to open the package. Generous, because a cold
+/// How long to wait for the application to open the package. Generous, because a cold
 /// Excel took some twenty seconds to draw its first window on the Mac this
 /// was proved on, and a laden one takes longer.
 const WAIT: u32 = 90;
 
-/// Excel's process name, which is what [`running`] and the kill match on.
-const EXCEL: &str = "Microsoft Excel";
+impl Application {
+    /// Its process name, which is what [`running`] and the kill match on, and
+    /// the name LaunchServices, System Events and Apple Events know it by.
+    fn process(self) -> &'static str {
+        match self {
+            Application::Excel => "Microsoft Excel",
+            Application::Word => "Microsoft Word",
+        }
+    }
 
-/// How long to leave between an Excel going and the next one being asked for.
+    /// What its scripting dictionary calls an open package.
+    fn holds(self) -> &'static str {
+        match self {
+            Application::Excel => "workbook",
+            Application::Word => "document",
+        }
+    }
+}
+
+/// How long to leave between an application going and the next one being asked for.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(2000);
 
 pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
-    match open_then(at, package, || Ok(())) {
+    let application = Application::of(package).unwrap_or(Application::Excel);
+    if application == Application::Word {
+        // Word says the same of a package it may not read as of one it cannot
+        // make sense of, so the first is ruled out before Word is asked.
+        if let Err(why) = std::fs::File::open(package) {
+            return Verdict::Unavailable(format!("{} cannot be read: {why}", package.display()));
+        }
+    }
+    match open_then(application, at, package, || Ok(())) {
         Ok(()) => Verdict::Clean,
         Err(verdict) => verdict,
     }
 }
 
-/// Have Excel open `package`, and while it holds the workbook open clean,
-/// `ask` it something. Excel is put away afterwards whatever happened.
+/// Have `application` open `package`, and while it holds it open clean, `ask`
+/// it something. The application is put away afterwards whatever happened.
+///
+/// Word opens the control first and keeps it open, so that a package it then
+/// cannot open is what is wrong, and not Word or the session. Excel needs no
+/// such proof here: its repair prompt says which it is.
 ///
 /// Anything short of a clean open is the verdict it was: a repair, or no
 /// answer and why. A question Excel would not answer once the workbook was
 /// open is no answer either, and says so.
 fn open_then<T>(
+    application: Application,
     at: &Where,
     package: &Path,
     ask: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, Verdict> {
-    let excel = Path::new(at.as_str());
-    if !excel.exists() {
+    let bundle = Path::new(at.as_str());
+    if !bundle.exists() {
         return Err(Verdict::Unavailable(format!(
-            "Excel is not installed: no {}",
-            excel.display()
+            "{} is not installed: no {}",
+            application.name(),
+            bundle.display()
         )));
     }
     if let Some(refusal) = reads_the_screen() {
         return Err(Verdict::Unavailable(refusal));
     }
-    if let Some(refusal) = readied() {
+    if let Some(refusal) = readied(application) {
         return Err(Verdict::Unavailable(refusal));
     }
-    launched(package).map_err(Verdict::Unavailable)?;
-    let outcome = answered_clean(watched(package), ask);
-    tidied();
+    let outcome = match application {
+        Application::Excel => watched(application, package),
+        Application::Word => after_the_control(application, package),
+    };
+    let outcome = answered_clean(outcome, ask);
+    tidied(application);
     outcome
+}
+
+/// The verdict on `package`, once the control is open clean beside it. A
+/// control that does not open clean leaves no verdict to be had.
+fn after_the_control(application: Application, package: &Path) -> Verdict {
+    let control = match Control::written(application) {
+        Ok(control) => control,
+        Err(why) => {
+            return Verdict::Unavailable(format!(
+                "the control package could not be written: {why}"
+            ));
+        }
+    };
+    match watched(application, control.path()) {
+        Verdict::Clean => watched(application, package),
+        other => Verdict::Unavailable(format!(
+            "{} did not open the control clean, so nothing it says of another package can be \
+             believed: {other:?}",
+            application.name()
+        )),
+    }
 }
 
 /// [`protection`](crate::protection), on the Mac: the workbook opened as
@@ -110,9 +171,12 @@ pub(crate) fn protection_by(
             )
         })
         .collect();
-    open_then(at, package, || {
-        cleared(&mut Excels, EVERY)?;
-        let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
+    open_then(Application::Excel, at, package, || {
+        cleared(&mut Showing(Application::Excel), EVERY)?;
+        let said = tell(
+            Application::Excel,
+            &format!("set said to \"\"\n{asking}return said"),
+        )?;
         protections(&said, cells)
     })
 }
@@ -142,9 +206,12 @@ pub(crate) fn cells_by(
             )
         })
         .collect();
-    open_then(at, package, || {
-        cleared(&mut Excels, EVERY)?;
-        let said = tell(&format!("set said to \"\"\n{asking}return said"))?;
+    open_then(Application::Excel, at, package, || {
+        cleared(&mut Showing(Application::Excel), EVERY)?;
+        let said = tell(
+            Application::Excel,
+            &format!("set said to \"\"\n{asking}return said"),
+        )?;
         if tracing() {
             eprintln!("oracle: Excel gives the {property} {said:?}");
         }
@@ -179,8 +246,8 @@ pub(crate) fn cells_by(
 /// `value` and never from what the cell shows: a function returning the text
 /// `#VALUE!` is a value.
 pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
-    open_then(at, package, || {
-        let mut screen = Excels;
+    open_then(Application::Excel, at, package, || {
+        let mut screen = Showing(Application::Excel);
         let enabled = match until(10, EVERY, &mut screen, enabling)? {
             Waited::Answered(()) => "enabled",
             Waited::GaveUp { .. } => "not asked about",
@@ -200,15 +267,18 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
             }
             return Ok(Ran::Failed(load_failure(&why)));
         }
-        let said = tell(&format!(
-            "set s to make new worksheet at end of active workbook\n\
+        let said = tell(
+            Application::Excel,
+            &format!(
+                "set s to make new worksheet at end of active workbook\n\
              set r to range \"A1\" of s\n\
              set formula of r to \"={function}()\"\n\
              calculate\n\
              set v to value of r\n\
              if v is missing value then return \"failed \" & (string value of r)\n\
              return \"returned \" & (v as text)"
-        ))?;
+            ),
+        )?;
         if tracing() {
             eprintln!("oracle: macros {enabled}; {function} said {said:?}");
         }
@@ -216,7 +286,7 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
     })
 }
 
-/// One of Excel's windows, as a look found it.
+/// One of the application's windows, as a look found it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Window {
     /// Its title, empty where it has none.
@@ -240,6 +310,20 @@ impl Window {
         self.texts.concat()
     }
 
+    /// The words the application put in this dialog, for a verdict to carry:
+    /// everything it says but the heading its every dialog has, or `None`
+    /// where it says nothing else.
+    fn words(&self) -> Option<String> {
+        let words: Vec<_> = self
+            .texts
+            .iter()
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
+            .filter(|text| !["Microsoft Excel", "Microsoft Word"].contains(text))
+            .collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+
     fn has(&self, button: &str) -> bool {
         self.buttons.iter().any(|name| name == button)
     }
@@ -249,8 +333,8 @@ impl Window {
     }
 }
 
-/// One reading of the screen: every window Excel is showing, front first.
-/// None at all is an Excel showing nothing, or no Excel.
+/// One reading of the screen: every window the application is showing, front
+/// first. None at all is an application showing nothing, or not running.
 type Look = Vec<Window>;
 
 /// What a rule makes of a look.
@@ -297,7 +381,7 @@ fn holds(text: &str, phrase: &str) -> bool {
     !phrase.is_empty() && text.to_lowercase().contains(&phrase.to_lowercase())
 }
 
-/// The rule for a package being opened, where `stem` is the name Excel will
+/// The rule for a package Excel is opening, where `stem` is the name Excel will
 /// show for it ([`shown`]).
 ///
 /// Three things settle it: the repair prompt, which is answered `No` so that
@@ -318,7 +402,7 @@ fn opening(look: &[Window], stem: &str) -> Next<Verdict> {
                         button: "No",
                         dialog: Dialog::Saying(REPAIR_OFFER),
                     },
-                    Verdict::Repair,
+                    Verdict::Repair(window.words()),
                 );
             }
             if window.name.eq_ignore_ascii_case("Open") {
@@ -337,12 +421,85 @@ fn opening(look: &[Window], stem: &str) -> Next<Verdict> {
                 };
             }
         } else if holds(&window.name, "Repaired") {
-            return Next::Answer(Verdict::Repair);
+            return Next::Answer(Verdict::Repair(None));
         } else if holds(&window.name, stem) {
             return Next::Answer(Verdict::Clean);
         }
     }
     Next::Wait
+}
+
+/// How Word's offer to recover a package begins: *Word found unreadable
+/// content in NAME. Do you want to recover the contents of this document? If
+/// you trust the source of this document, click Yes.*
+const WORD_UNREADABLE: &str = "Word found unreadable content in";
+
+/// How Word says it could not open a package at all, before some suggestions
+/// and the package's name.
+const WORD_WOULD_NOT_OPEN: &str = "Word experienced an error trying to open the file";
+
+/// The rule for `name` being opened by Word, once the control is open.
+///
+/// Word's offer to recover the package is answered `No`, so that nothing is
+/// recovered, and Word then says it could not open the package, which
+/// [`declined`] dismisses. A package whose document is not XML it says that of
+/// at once. Both are a repair, with what Word said first. The clean open is a
+/// window titled for the package.
+///
+/// Dialogs are read before windows, and the title must be the package's own
+/// and not merely hold its name, because the control's window is up too. Word
+/// titles a window with the package's name less its extension, square
+/// brackets kept, and puts `  -  Compatibility Mode` after it for a package
+/// that asks for no later mode. All of it was seen on Word for Mac 16.118 on
+/// 2026-12-22 (#25). Anything else is waited through.
+fn opening_in_word(look: &[Window], name: &str) -> Next<Verdict> {
+    for window in look.iter().filter(|window| window.is_dialog()) {
+        for (phrase, button) in [(WORD_UNREADABLE, "No"), (WORD_WOULD_NOT_OPEN, "OK")] {
+            if holds(&window.said(), phrase) {
+                return Next::Press(
+                    Press {
+                        button,
+                        dialog: Dialog::Saying(phrase),
+                    },
+                    Verdict::Repair(window.words()),
+                );
+            }
+        }
+    }
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let titled = |window: &Window| {
+        window
+            .name
+            .strip_prefix(stem)
+            .is_some_and(|after| after.is_empty() || after.starts_with("  -  "))
+    };
+    match !stem.is_empty()
+        && look
+            .iter()
+            .any(|window| !window.is_dialog() && titled(window))
+    {
+        true => Next::Answer(Verdict::Clean),
+        false => Next::Wait,
+    }
+}
+
+/// The rule for what follows Word's offer being answered `No`: Word says it
+/// could not open the package, and that is dismissed, because Word will not
+/// quit while it is up.
+fn declined(look: &[Window]) -> Next<()> {
+    match look
+        .iter()
+        .any(|window| window.is_dialog() && holds(&window.said(), WORD_WOULD_NOT_OPEN))
+    {
+        true => Next::Press(
+            Press {
+                button: "OK",
+                dialog: Dialog::Saying(WORD_WOULD_NOT_OPEN),
+            },
+            (),
+        ),
+        false => Next::Wait,
+    }
 }
 
 /// The name Excel will show in the title of the window it opens `name` in:
@@ -488,15 +645,15 @@ fn cleared(screen: &mut impl Screen, pause: std::time::Duration) -> Result<(), S
     Err("a dialog stood over the workbook after three were answered".to_owned())
 }
 
-/// The rule for putting Excel away: answer each dialog with the first of
-/// `No`, `Cancel` and `Disable Macros` that it has, so that the next thing
-/// told to Excel is acted on rather than queued behind a modal window. A
+/// The rule for putting the application away: answer each dialog with the
+/// first of `No`, `Cancel`, `Disable Macros` and `OK` that it has, so that the
+/// next thing it is told is acted on rather than queued behind a modal window. A
 /// dialog with none of them is left.
 fn tidying(look: &[Window]) -> Vec<Press> {
     look.iter()
         .filter(|window| window.is_dialog())
         .filter_map(|window| {
-            ["No", "Cancel", "Disable Macros"]
+            ["No", "Cancel", "Disable Macros", "OK"]
                 .into_iter()
                 .find(|button| window.has(button))
         })
@@ -507,7 +664,7 @@ fn tidying(look: &[Window]) -> Vec<Press> {
         .collect()
 }
 
-/// Something that can be looked at and pressed: Excel's windows, or in a
+/// Something that can be looked at and pressed: an application's windows, or in a
 /// test, windows that were written down.
 trait Screen {
     fn look(&mut self) -> Result<Look, String>;
@@ -516,16 +673,16 @@ trait Screen {
     fn press(&mut self, press: &Press) -> Result<bool, String>;
 }
 
-/// The screen of the Excel on this machine, through System Events.
-struct Excels;
+/// What an application on this machine is showing, through System Events.
+struct Showing(Application);
 
-impl Screen for Excels {
+impl Screen for Showing {
     fn look(&mut self) -> Result<Look, String> {
-        run(LOOK).map(|said| seen(&said))
+        run(&looking(self.0)).map(|said| seen(&said))
     }
 
     fn press(&mut self, press: &Press) -> Result<bool, String> {
-        run(&pressing(press)).map(|said| said.trim() == "pressed")
+        run(&pressing(self.0, press)).map(|said| said.trim() == "pressed")
     }
 }
 
@@ -554,7 +711,7 @@ const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 /// It polls rather than waiting on Excel, because the answer may arrive as a
 /// modal dialog, which is not something an open would return. With
 /// [`TRACE`](crate::TRACE) set, each look that differs from the one before is
-/// printed, so a run's trace is everything Excel showed.
+/// printed, so a run's trace is everything the application showed.
 fn until<T>(
     ticks: u32,
     pause: std::time::Duration,
@@ -570,7 +727,7 @@ fn until<T>(
         }
         let look = screen.look()?;
         if tracing() && before.as_ref() != Some(&look) {
-            eprintln!("oracle: Excel shows {}", described(&look));
+            eprintln!("oracle: the screen shows {}", described(&look));
             before = Some(look.clone());
         }
         match rule(&look) {
@@ -617,7 +774,7 @@ fn described(look: &[Window]) -> String {
 }
 
 /// The one script that reads the screen. It decides nothing: every window of
-/// Excel's, with its title, its subrole, its static texts and its buttons.
+/// the application's, with its title, its subrole, its static texts and its buttons.
 ///
 /// A window ends with the record separator and its fields are parted by the
 /// unit separator, two control characters no title or dialog holds, so a
@@ -629,14 +786,17 @@ fn described(look: &[Window]) -> String {
 /// another, because every question is an Apple Event and a look that asked
 /// about each in turn took half a second of a real Excel; this one takes
 /// three tenths.
-const LOOK: &str = r#"
+fn looking(application: Application) -> String {
+    let process = application.process();
+    format!(
+        r#"
 on run
 	set US to character id 31
 	set RS to character id 30
 	set seen to ""
 	tell application "System Events"
-		if not (exists process "Microsoft Excel") then return ""
-		tell process "Microsoft Excel"
+		if not (exists process "{process}") then return ""
+		tell process "{process}"
 			repeat with w in windows
 				set winName to name of w
 				if winName is missing value then set winName to ""
@@ -657,9 +817,11 @@ on run
 	end tell
 	return seen
 end run
-"#;
+"#
+    )
+}
 
-/// What [`LOOK`] printed, read back into a look.
+/// What [`looking`]'s script printed, read back into a look.
 fn seen(said: &str) -> Look {
     said.strip_suffix('\n')
         .unwrap_or(said)
@@ -687,7 +849,8 @@ fn seen(said: &str) -> Look {
 /// The script that presses a button: on the first dialog that has it and is
 /// the one the rule meant, found afresh. It says `pressed`, or `not there`
 /// when no such dialog is showing any more.
-fn pressing(press: &Press) -> String {
+fn pressing(application: Application, press: &Press) -> String {
+    let process = application.process();
     let button = press.button;
     let (reading, is_the_one) = match press.dialog {
         Dialog::Saying(phrase) => (
@@ -706,8 +869,8 @@ fn pressing(press: &Press) -> String {
         r#"
 on run
 	tell application "System Events"
-		if not (exists process "Microsoft Excel") then return "not there"
-		tell process "Microsoft Excel"
+		if not (exists process "{process}") then return "not there"
+		tell process "{process}"
 			repeat with w in windows
 				if ((value of attribute "AXSubrole" of w) as text) is "AXDialog" then
 					if exists button "{button}" of w then
@@ -764,73 +927,79 @@ end tell"#);
     })
 }
 
-/// Get Excel into the state the oracle needs, or say why it cannot be had.
+/// Get the application into the state the oracle needs, or say why it cannot
+/// be had.
 ///
-/// The state it needs is Excel not running, so that the package itself is
-/// what launches it. That is the one route into Excel that works: told to
-/// open a document while it is showing no window, Excel wedges — it stops
-/// answering and no window ever appears — and only a kill gets it back.
+/// The state it needs is not running, so that the package itself is what
+/// launches it. That is the one route into Excel that works: told to open a
+/// document while it is showing no window, Excel wedges — it stops answering
+/// and no window ever appears — and only a kill gets it back. Word is held to
+/// the same.
 ///
-/// So a running Excel is looked at rather than used. One with a workbook open,
-/// or with any window at all, belongs to whoever is at the machine and the
-/// oracle refuses rather than closing their work or taking their screen. One
-/// showing nothing is nobody's, and is asked to quit, or killed if it is
+/// So one that is running is looked at rather than used. One with a package
+/// open, or with any window at all, belongs to whoever is at the machine and
+/// the oracle refuses rather than closing their work or taking their screen.
+/// One showing nothing is nobody's, and is asked to quit, or killed if it is
 /// already wedged and past asking.
-fn readied() -> Option<String> {
-    if !running() {
+fn readied(application: Application) -> Option<String> {
+    if !running(application) {
         return None;
     }
-    let showing = windows().unwrap_or(1);
-    match workbooks() {
+    let (name, held) = (application.name(), application.holds());
+    let showing = windows(application).unwrap_or(1);
+    match holding(application) {
         Ok(open) if open > 0 => Some(format!(
-            "Excel already has {open} workbook(s) open, and the oracle will not close them"
+            "{name} already has {open} {held}(s) open, and the oracle will not close them"
         )),
         Ok(_) if showing > 0 => Some(format!(
-            "Excel is open in front of someone, showing {showing} window(s), and the oracle \
+            "{name} is open in front of someone, showing {showing} window(s), and the oracle \
              will not take the screen from them"
         )),
-        Ok(_) => closed_down(None),
-        Err(why) if showing == 0 => closed_down(Some(why)),
+        Ok(_) => closed_down(application, None),
+        Err(why) if showing == 0 => closed_down(application, Some(why)),
         Err(why) => Some(format!(
-            "Excel is running and will not answer, and is showing {showing} window(s) that \
+            "{name} is running and will not answer, and is showing {showing} window(s) that \
              someone may be in the middle of: {why}"
         )),
     }
 }
 
-/// Take an Excel that is showing nothing away, so that the launch which
+/// Take an application that is showing nothing away, so that the launch which
 /// follows starts a fresh one. `wedged` carries why it stopped answering,
 /// when it had stopped: one past asking is killed rather than asked.
 ///
-/// Nothing is lost either way. An Excel with unsaved work has a window
-/// holding it, and this only ever runs against one with no window at all.
-fn closed_down(wedged: Option<String>) -> Option<String> {
+/// Nothing is lost either way. One with unsaved work has a window holding it,
+/// and this only ever runs against one with no window at all, or one the
+/// oracle itself launched.
+fn closed_down(application: Application, wedged: Option<String>) -> Option<String> {
     if wedged.is_none() {
-        let _ = tell("quit saving no");
-        if gone() {
+        let _ = tell(application, "quit saving no");
+        if gone(application) {
             return None;
         }
     }
     let _ = Command::new("/usr/bin/pkill")
-        .args(["-9", "-x", EXCEL])
+        .args(["-9", "-x", application.process()])
         .status();
-    if gone() {
+    if gone(application) {
         return None;
     }
+    let name = application.name();
     Some(match wedged {
-        Some(why) => format!("Excel is wedged and would not be killed: {why}"),
-        None => "Excel would neither quit nor be killed".to_owned(),
+        Some(why) => format!("{name} is wedged and would not be killed: {why}"),
+        None => format!("{name} would neither quit nor be killed"),
     })
 }
 
-/// Wait for Excel to leave the process table, and say whether it did.
+/// Wait for the application to leave the process table, and say whether it
+/// did.
 ///
 /// A moment is left after it goes. Leaving the process table is not the same
 /// as LaunchServices having finished with it, and an open asked for in that
 /// gap is one Excel never acts on.
-fn gone() -> bool {
+fn gone(application: Application) -> bool {
     for _ in 0..60 {
-        if !running() {
+        if !running(application) {
             std::thread::sleep(SETTLE);
             return true;
         }
@@ -839,45 +1008,56 @@ fn gone() -> bool {
     false
 }
 
-/// How many workbooks Excel has open.
-fn workbooks() -> Result<u32, String> {
-    let said = tell("set n to (count of workbooks)\nreturn n as text")?;
-    said.trim()
-        .parse()
-        .map_err(|_| format!("Excel gave no number of workbooks: {}", said.trim()))
+/// How many packages the application has open.
+fn holding(application: Application) -> Result<u32, String> {
+    let held = application.holds();
+    let said = tell(
+        application,
+        &format!("set n to (count of {held}s)\nreturn n as text"),
+    )?;
+    said.trim().parse().map_err(|_| {
+        format!(
+            "{} gave no number of {held}s: {}",
+            application.name(),
+            said.trim()
+        )
+    })
 }
 
-/// How many windows Excel is showing, read through System Events because a
-/// wedged Excel will not answer for itself. `None` when System Events cannot
-/// say either, which is not the same as none.
-fn windows() -> Option<u32> {
-    let said = run(r#"tell application "System Events"
-	if not (exists process "Microsoft Excel") then return "0"
-	return (count of windows of process "Microsoft Excel") as text
-end tell"#)
+/// How many windows the application is showing, read through System Events
+/// because a wedged Excel will not answer for itself. `None` when System
+/// Events cannot say either, which is not the same as none.
+fn windows(application: Application) -> Option<u32> {
+    let process = application.process();
+    let said = run(&format!(
+        r#"tell application "System Events"
+	if not (exists process "{process}") then return "0"
+	return (count of windows of process "{process}") as text
+end tell"#
+    ))
     .ok()?;
     said.trim().parse().ok()
 }
 
-/// Whether Excel is running, asked of the process table rather than of Excel,
-/// because asking Excel would launch it.
+/// Whether the application is running, asked of the process table rather than
+/// of the application, because asking it would launch it.
 ///
 /// By the process's name, `Microsoft Excel`, and never by its command line.
 /// Matched by command line, any process that mentions Excel's path in its
 /// arguments (a shell running a `grep` for it, say) reads as Excel, and then
 /// [`tell`] asks a question that launches the wedged Excel this file is built
 /// to avoid. That happened twice on 2026-12-11.
-fn running() -> bool {
+fn running(application: Application) -> bool {
     Command::new("/usr/bin/pgrep")
-        .args(["-x", EXCEL])
+        .args(["-x", application.process()])
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
 }
 
-/// Hand the package to Excel through LaunchServices, which grants Excel's
-/// sandbox the file and launches Excel if it is not already up.
-fn launched(package: &Path) -> Result<(), String> {
+/// Hand the package to the application through LaunchServices, which grants
+/// its sandbox the file and launches it if it is not already up.
+fn launched(application: Application, package: &Path) -> Result<(), String> {
     let out = Command::new("/usr/bin/open")
         // Behind whatever is in front, so a run of any length can be left
         // alone. The window is still drawn and still read: what `-g` withholds
@@ -886,7 +1066,7 @@ fn launched(package: &Path) -> Result<(), String> {
         // during a backgrounded run is somebody's work.
         .arg("-g")
         .arg("-a")
-        .arg("Microsoft Excel")
+        .arg(application.process())
         .arg(package)
         .output()
         .map_err(|err| format!("could not run /usr/bin/open: {err}"))?;
@@ -899,61 +1079,89 @@ fn launched(package: &Path) -> Result<(), String> {
     ))
 }
 
-/// Watch Excel until it says something: a repair prompt, a window, or nothing
-/// at all for long enough that there is no answer to be had. The screen is
-/// looked at twice a second, and [`opening`] says what each look means.
-fn watched(package: &Path) -> Verdict {
+/// Hand the application the package and watch it until it says something: a
+/// repair prompt, a window, or nothing at all for long enough that there is
+/// no answer to be had. The screen is looked at twice a second, and
+/// [`opening`] or [`opening_in_word`] says what each look means.
+fn watched(application: Application, package: &Path) -> Verdict {
+    if let Err(why) = launched(application, package) {
+        return Verdict::Unavailable(why);
+    }
     let name = package
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stem = shown(&name);
-    let waited = until(WAIT * 2, EVERY, &mut Excels, |look| opening(look, &stem));
+    let mut screen = Showing(application);
+    let waited = until(WAIT * 2, EVERY, &mut screen, |look| match application {
+        Application::Excel => opening(look, &stem),
+        Application::Word => opening_in_word(look, &name),
+    });
     let verdict = match waited {
         Err(why) => Verdict::Unavailable(why),
         Ok(Waited::Answered(verdict)) => verdict,
         Ok(Waited::GaveUp { last }) => Verdict::Unavailable(format!(
-            "Excel neither opened {name} nor said why within {WAIT} seconds; last seen: {}",
+            "{} neither opened {name} nor said why within {WAIT} seconds; last seen: {}",
+            application.name(),
             described(&last)
         )),
     };
+    if application == Application::Word && matches!(verdict, Verdict::Repair(_)) {
+        // The dialog that follows a refused offer takes a moment to come up,
+        // and Word will not quit from under it. A package Word could not open
+        // at all has had it already, and then this waits for nothing.
+        let _ = until(4, EVERY, &mut screen, declined);
+    }
     if tracing() {
         eprintln!("oracle: watching {name} open came to {verdict:?}");
     }
     verdict
 }
 
-/// Put Excel away, whatever happened. A dialog is answered before the
-/// workbooks are closed, because a modal one stops Excel acting on anything it
-/// is told, and Excel is then quit rather than left sitting at no windows,
+/// Put the application away, whatever happened. A dialog is answered before
+/// the packages are closed, because a modal one stops it acting on anything
+/// it is told, and it is then quit rather than left sitting at no windows,
 /// which is the state the next run must not open into.
-fn tidied() {
-    if !running() {
+///
+/// Answering one dialog may bring up another, as Word's does when its offer
+/// to recover a package is answered `No`, so the screen is looked at until it
+/// shows none that can be answered.
+fn tidied(application: Application) {
+    if !running(application) {
         return;
     }
-    let mut screen = Excels;
-    if let Ok(look) = screen.look() {
-        for press in tidying(&look) {
+    let mut screen = Showing(application);
+    for _ in 0..5 {
+        let presses = screen.look().map(|look| tidying(&look)).unwrap_or_default();
+        if presses.is_empty() {
+            break;
+        }
+        for press in presses {
             let _ = screen.press(&press);
         }
+        std::thread::sleep(EVERY);
     }
-    let _ = tell("close every workbook saving no");
-    closed_down(None);
+    let _ = tell(
+        application,
+        &format!("close every {} saving no", application.holds()),
+    );
+    closed_down(application, None);
 }
 
-/// Ask Excel something, with a timeout, so that a modal dialog nobody noticed
-/// stalls one call rather than the suite.
+/// Ask the application something, with a timeout, so that a modal dialog
+/// nobody noticed stalls one call rather than the suite.
 ///
-/// An Excel that is not running is not asked. Addressing an application that
-/// is not up launches it, and an Excel an Apple Event launched is the wedged
-/// one this file opens by describing: the guard is what keeps the oracle from
+/// One that is not running is not asked. Addressing an application that is
+/// not up launches it, and an Excel an Apple Event launched is the wedged one
+/// this file opens by describing: the guard is what keeps the oracle from
 /// creating the state it has to recover from.
-fn tell(body: &str) -> Result<String, String> {
-    if !running() {
-        return Err("Excel is not running".to_owned());
+fn tell(application: Application, body: &str) -> Result<String, String> {
+    if !running(application) {
+        return Err(format!("{} is not running", application.name()));
     }
+    let process = application.process();
     run(&format!(
-        "with timeout of 30 seconds\ntell application \"Microsoft Excel\"\n{body}\nend tell\nend timeout\n"
+        "with timeout of 30 seconds\ntell application \"{process}\"\n{body}\nend tell\nend timeout\n"
     ))
 }
 
@@ -1090,12 +1298,12 @@ mod tests {
                     button: "No",
                     dialog: Dialog::Saying(REPAIR_OFFER)
                 },
-                Verdict::Repair
+                Verdict::Repair(Some(OFFER.to_owned()))
             )
         );
         assert_eq!(
             opening(&[document("a  -  Repaired")], "a"),
-            Next::Answer(Verdict::Repair)
+            Next::Answer(Verdict::Repair(None))
         );
     }
 
@@ -1195,6 +1403,92 @@ mod tests {
         );
     }
 
+    /// What Word for Mac 16.118 showed on 2026-12-22 for a package whose table
+    /// cell ends in a table and not a paragraph, recorded word for word.
+    const UNREADABLE: &str = "Word found unreadable content in nested-last.docx. Do you want to \
+         recover the contents of this document? If you trust the source of this document, click \
+         Yes.";
+
+    /// What Word showed after that was answered No, and at once for a package
+    /// whose document is not well-formed XML. Same Word, same day.
+    const WOULD_NOT_OPEN: &str = "Word experienced an error trying to open the file.\n\
+         Try these suggestions.\n\
+         * Check the file permissions for the document or drive.\n\
+         * Make sure there is sufficient free memory and disk space.\n\
+         * Open the file with the Text Recovery converter.\r(nested-last.docx)";
+
+    /// The window Word showed for the control, behind each dialog above.
+    fn words_control() -> Window {
+        document("control-a  -  Compatibility Mode")
+    }
+
+    /// Word titles a window with the package's name without its extension,
+    /// square brackets and all, and says after it when it opened the package
+    /// in compatibility mode. The control's window is another package's, even
+    /// where one name begins or ends the other.
+    #[test]
+    fn a_window_titled_for_the_package_is_a_clean_open_in_word() {
+        let clean = Next::Answer(Verdict::Clean);
+        assert_eq!(opening_in_word(&[words_control()], "control-a.docx"), clean);
+        assert_eq!(
+            opening_in_word(&[document("Modern [v1]")], "Modern [v1].docx"),
+            clean
+        );
+        for other in ["control.docx", "a.docx", "nested-last.docx", ""] {
+            assert_eq!(
+                opening_in_word(&[words_control()], other),
+                Next::Wait,
+                "{other}"
+            );
+        }
+        assert_eq!(opening_in_word(&[], "control-a.docx"), Next::Wait);
+    }
+
+    /// Word's offer to recover a package is answered No, so that nothing is
+    /// recovered, and is a repair with Word's words, without the heading its
+    /// every dialog carries.
+    #[test]
+    fn words_offer_to_recover_is_refused_and_is_a_repair() {
+        let look = [
+            dialog("", &["Microsoft Word", UNREADABLE], &["No", "Yes"]),
+            words_control(),
+        ];
+        assert_eq!(
+            opening_in_word(&look, "nested-last.docx"),
+            Next::Press(
+                Press {
+                    button: "No",
+                    dialog: Dialog::Saying("Word found unreadable content in")
+                },
+                Verdict::Repair(Some(UNREADABLE.to_owned()))
+            )
+        );
+    }
+
+    /// A package Word cannot open at all is a repair too: Word has opened the
+    /// control just before, so what is wrong is the package.
+    #[test]
+    fn a_package_word_cannot_open_at_all_is_a_repair() {
+        let look = [
+            dialog("", &["Microsoft Word", WOULD_NOT_OPEN], &["OK"]),
+            words_control(),
+        ];
+        let ok = Press {
+            button: "OK",
+            dialog: Dialog::Saying("Word experienced an error trying to open the file"),
+        };
+        assert_eq!(
+            opening_in_word(&look, "nested-last.docx"),
+            Next::Press(ok.clone(), Verdict::Repair(Some(WOULD_NOT_OPEN.to_owned())))
+        );
+        assert_eq!(
+            declined(&look),
+            Next::Press(ok, ()),
+            "after No, it is only dismissed"
+        );
+        assert_eq!(declined(&[words_control()]), Next::Wait);
+    }
+
     /// Visual Basic's dialog about a project that will not load is answered
     /// No and its words kept, without the heading every such dialog carries.
     #[test]
@@ -1240,8 +1534,8 @@ mod tests {
         assert_eq!(offered(&[document("a")]), Next::Wait);
     }
 
-    /// Putting Excel away answers each dialog with the first of No, Cancel
-    /// and Disable Macros that it has, and leaves the rest of the screen be.
+    /// Putting it away answers each dialog with the first of No, Cancel,
+    /// Disable Macros and OK that it has, and leaves the rest of the screen be.
     #[test]
     fn tidying_answers_each_dialog_with_the_least_it_can() {
         let look = vec![
@@ -1250,9 +1544,10 @@ mod tests {
             dialog("Open", &[], &["Open", "Cancel"]),
             dialog("", &[], &["Enable Macros", "Disable Macros"]),
             dialog("", &["Working"], &["Stop"]),
+            dialog("", &["Microsoft Word", WOULD_NOT_OPEN], &["OK"]),
         ];
         let buttons: Vec<_> = tidying(&look).iter().map(|press| press.button).collect();
-        assert_eq!(buttons, ["No", "Cancel", "Disable Macros"]);
+        assert_eq!(buttons, ["No", "Cancel", "Disable Macros", "OK"]);
         assert!(tidying(&[document("a")]).is_empty());
     }
 
@@ -1266,7 +1561,10 @@ mod tests {
             vec![dialog("", &[OFFER], &["Yes", "No"])],
         ]);
         let waited = until(10, NO_PAUSE, &mut screen, |look| opening(look, "a"));
-        assert_eq!(waited, Ok(Waited::Answered(Verdict::Repair)));
+        assert_eq!(
+            waited,
+            Ok(Waited::Answered(Verdict::Repair(Some(OFFER.to_owned()))))
+        );
         assert_eq!(screen.pressed.len(), 1);
         assert_eq!(screen.pressed[0].button, "No");
     }
@@ -1314,21 +1612,30 @@ mod tests {
     /// went by, and says when it is not there.
     #[test]
     fn a_press_names_its_dialog_by_what_the_rule_went_by() {
-        let by_words = pressing(&Press {
-            button: "No",
-            dialog: Dialog::Saying(REPAIR_OFFER),
-        });
+        let by_words = pressing(
+            Application::Excel,
+            &Press {
+                button: "No",
+                dialog: Dialog::Saying(REPAIR_OFFER),
+            },
+        );
         assert!(by_words.contains("click button \"No\" of w"));
         assert!(by_words.contains("said contains \"We found a problem with some content\""));
-        let by_title = pressing(&Press {
-            button: "Cancel",
-            dialog: Dialog::Named("Open"),
-        });
+        let by_title = pressing(
+            Application::Excel,
+            &Press {
+                button: "Cancel",
+                dialog: Dialog::Named("Open"),
+            },
+        );
         assert!(by_title.contains("(name of w) is \"Open\""));
-        let any = pressing(&Press {
-            button: "Enable Macros",
-            dialog: Dialog::Any,
-        });
+        let any = pressing(
+            Application::Excel,
+            &Press {
+                button: "Enable Macros",
+                dialog: Dialog::Any,
+            },
+        );
         assert!(any.contains("exists button \"Enable Macros\" of w"));
         assert!(!any.contains("contains"));
         assert!(any.contains("return \"not there\""));
@@ -1361,7 +1668,7 @@ mod tests {
             .spawn()
             .expect("a decoy process");
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let seen = running();
+        let seen = running(Application::Excel);
         let _ = decoy.kill();
         let _ = decoy.wait();
         assert!(
