@@ -101,7 +101,7 @@ pub enum Verdict {
     /// it could, opened a repaired copy, or could not open it at all. With it
     /// are the words the application showed, in Office's display language, or
     /// `None` where it showed none: a window titled as repaired has none, and
-    /// Windows' Excel only throws.
+    /// Windows' Excel and Word only throw.
     Repair(Option<String>),
     /// No answer, and why. Not a failure unless [`REQUIRE`] says it is.
     Unavailable(String),
@@ -260,8 +260,7 @@ const NOWHERE: &str = "nowhere this build knows to look";
 /// Ask the Office application to open `package`, and say what it made of it.
 ///
 /// The package's extension chooses the application ([`Application::of`]), and
-/// one that chooses none is asked of Excel. Word is asked on the Mac only
-/// (#26).
+/// one that chooses none is asked of Excel.
 ///
 /// The application is left with nothing open however this ends: the package
 /// is closed without saving, and a repair prompt is answered `No` so that

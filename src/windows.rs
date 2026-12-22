@@ -1,5 +1,7 @@
-//! The Windows backend: Excel through COM, and the verdict is whether a
-//! workbook came back.
+//! The Windows backend: Excel and Word through COM, and the verdict is
+//! whether a workbook or a document came back. Word is in its own section,
+//! at the end; everything before it was learnt of Excel, and holds for Word
+//! where that section says so.
 //!
 //! Almost nothing the Mac has to do applies. Excel is not launched by the
 //! document and is never asked to show anything, so there is no window to
@@ -93,6 +95,45 @@
 //! *No* has not been tried here. The Mac presses it, and Excel there then
 //! offers to repair the workbook; whatever Windows does after it has not been
 //! seen, and *Yes* has.
+//!
+//! ## Word
+//!
+//! Word is asked the same way: its control first, in the same session, then
+//! the package, with the guard over Word's process, and a throw over the
+//! package read as [`Verdict::Repair`] only once the control has opened. A
+//! probe on Word 16.0.20625 (Microsoft 365, Windows 11) on 2026-12-22 settled
+//! how Word signals a package it would repair (#26). Each package was opened
+//! read-only, without repair, after the control had opened clean:
+//!
+//! - With `DisplayAlerts` at `wdAlertsNone`, `control/needs-repair.docx`
+//!   threw at once, `0x800A16A0`, saying *The file appears to be corrupted.*
+//!   A document that is not well-formed XML threw `0x800A1401`, saying *Word
+//!   experienced an error trying to open the file.*, and a path with no file
+//!   at it threw `0x800A1436`, saying *Sorry, we couldn't find your file. Was
+//!   it moved, renamed, or deleted?* No window came up for any of them.
+//! - With `DisplayAlerts` at `wdAlertsAll`, the repair case and the one that
+//!   is not well-formed each put up a window of class `NUIDialog` titled
+//!   *Microsoft Word*, whose words and buttons Windows does not give up, and
+//!   `Open` waited behind it until the probe ended Word twenty seconds later.
+//!
+//! So alerts are off, and the throw is the whole signal, as it is for Excel.
+//! Word's codes differ by failure where Excel's do not, but they decide
+//! nothing here, for the reason Excel's message decides nothing: a verdict by
+//! code would read any failure whose code was never seen as a repair, or as
+//! not one. What Word said is carried for diagnosis, and
+//! [`Verdict::Repair`] carries no words on Windows, since a throw's message
+//! is COM's account and nothing Word showed. A package another program holds
+//! for writing opened clean, read-only; held and needing repair it still
+//! threw, and [`held_elsewhere`] makes that no answer, as for Excel (#15).
+//!
+//! Word gives no window handle through COM, so the script names Word's
+//! window by setting `Application.Caption` to a mark of its own, and the
+//! window is found by that caption and the class `OpusApp`, which the probe
+//! saw it take while Word was hidden. Each `New-Object` started a Word of
+//! its own, so the Word that is quit is never somebody else's. The guard
+//! leaves `OpusApp` as it leaves `XLMAIN`, and with alerts on it ended Word
+//! behind its `NUIDialog` and the answer was [`Verdict::Unavailable`] naming
+//! it, which is all it can do with a window it cannot read.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -136,49 +177,57 @@ const VISUAL_BASIC: &str = "Microsoft Visual Basic";
 /// never takes one for a prompt.
 const EXCEL_WINDOW: &str = "XLMAIN";
 
+/// The class of Word's own top-level window, which the script finds by the
+/// caption it gave it, and which the guard leaves as it does Excel's.
+const WORD_WINDOW: &str = "OpusApp";
+
 pub(crate) fn opened_by(application: Application, at: &Where, package: &Path) -> Verdict {
-    if application == Application::Word {
-        return Verdict::Unavailable("nothing here asks Word on Windows yet (#26)".to_owned());
-    }
-    match said_by(at, package, "") {
+    match said_by(application, at, package, "") {
         Err(verdict) => verdict,
         Ok((said, _)) => read(said.trim()),
     }
 }
 
-/// Run [`asking`]'s script over the control and `package`, with `then` run
-/// while the package is open, and give back everything it printed: the
-/// verdict's line first, and whatever `then` added after it. With it comes
-/// what Visual Basic said about a project it could not load, when the
-/// [`Guard`] answered that.
-fn said_by(at: &Where, package: &Path, then: &str) -> Result<(String, Option<String>), Verdict> {
-    // Before Excel is troubled at all. A package that cannot be read is a
-    // fault in the harness rather than a verdict about a package, and it is
-    // exactly the confusion the control exists to prevent — caught here more
-    // cheaply and said more plainly.
+/// Run [`asking`]'s script for `application` over its control and
+/// `package`, with `then` run while the package is open, and give back
+/// everything it printed: the verdict's line first, and whatever `then` added
+/// after it. With it comes what Visual Basic said about a project it could
+/// not load, when the [`Guard`] answered that.
+fn said_by(
+    application: Application,
+    at: &Where,
+    package: &Path,
+    then: &str,
+) -> Result<(String, Option<String>), Verdict> {
+    let name = application.name();
+    // Before the application is troubled at all. A package that cannot be
+    // read is a fault in the harness rather than a verdict about a package,
+    // and it is exactly the confusion the control exists to prevent — caught
+    // here more cheaply and said more plainly.
     if let Err(err) = std::fs::File::open(package) {
         return Err(Verdict::Unavailable(format!(
-            "the package cannot be read, so there is nothing to ask Excel about: {} ({err})",
+            "the package cannot be read, so there is nothing to ask {name} about: {} ({err})",
             package.display()
         )));
     }
     // The control is written out fresh for each asking, into a directory of
     // its own: Excel writes an owner file beside a workbook it opens, and two
     // cases running alongside each other must not share one.
-    let control = Control::written(Application::Excel).map_err(|why| {
+    let control = Control::written(application).map_err(|why| {
         Verdict::Unavailable(format!("the control package could not be written: {why}"))
     })?;
 
-    let asked = powershell(&asking(at, control.path(), package, then))
-        .map_err(|why| Verdict::Unavailable(format!("could not ask Excel: {why}")))?;
+    let asked = powershell(&asking(application, at, control.path(), package, then))
+        .map_err(|why| Verdict::Unavailable(format!("could not ask {name}: {why}")))?;
     if let Some(window) = asked.guarded.ended {
         return Err(Verdict::Unavailable(format!(
-            "Excel stopped behind a window nobody was there to answer, so it was ended: {window}"
+            "{name} stopped behind a window nobody was there to answer, so it was ended: {window}"
         )));
     }
     // Here, so that `opened`, `protection` and `ran` all answer it: a throw
     // over a package another program holds is no answer, not a repair.
-    if let Some(verdict) = held_elsewhere(asked.said.trim(), package, || held(package)) {
+    if let Some(verdict) = held_elsewhere(application, asked.said.trim(), package, || held(package))
+    {
         return Err(verdict);
     }
     Ok((asked.said, asked.guarded.would_not_load))
@@ -186,20 +235,26 @@ fn said_by(at: &Where, package: &Path, then: &str) -> Result<(String, Option<Str
 
 /// What the script's `said` comes to when the package's open threw and
 /// another program holds the package for writing: no answer, naming the
-/// package and keeping what Excel said, on one line. `None` wherever `said`
-/// means what [`read`] makes of it.
+/// package and keeping what the application said, on one line. `None`
+/// wherever `said` means what [`read`] makes of it.
 ///
 /// Only a throw (`repair`) asks `held`, so a package that opened is never
 /// opened again to see (#15).
-fn held_elsewhere(said: &str, package: &Path, held: impl FnOnce() -> bool) -> Option<Verdict> {
-    let ("repair", excel_said) = said.split_once(' ')? else {
+fn held_elsewhere(
+    application: Application,
+    said: &str,
+    package: &Path,
+    held: impl FnOnce() -> bool,
+) -> Option<Verdict> {
+    let ("repair", it_said) = said.split_once(' ')? else {
         return None;
     };
+    let name = application.name();
     held().then(|| {
         Verdict::Unavailable(format!(
-            "another program has the package open, so Excel could not open it: {} (Excel said: {})",
+            "another program has the package open, so {name} could not open it: {} ({name} said: {})",
             package.display(),
-            excel_said.split_whitespace().collect::<Vec<_>>().join(" ")
+            it_said.split_whitespace().collect::<Vec<_>>().join(" ")
         ))
     })
 }
@@ -250,7 +305,7 @@ pub(crate) fn protection_by(
             }}"#,
         listed = listed.join(", ")
     );
-    let (said, _) = said_by(at, package, &then)?;
+    let (said, _) = said_by(Application::Excel, at, package, &then)?;
     let (verdict, rest) = said.trim().split_once('\n').unwrap_or((said.trim(), ""));
     answered_clean(read(verdict.trim()), || protections(rest, cells))
 }
@@ -282,7 +337,7 @@ pub(crate) fn cells_by(
         listed = listed.join(", "),
         property = reading.com()
     );
-    let (said, _) = said_by(at, package, &then)?;
+    let (said, _) = said_by(Application::Excel, at, package, &then)?;
     // Trimmed at the start only: the last cell may show nothing, and its line
     // is then the cell and a tab, which trimming the end would take for a
     // line with no tab.
@@ -299,52 +354,113 @@ pub(crate) fn cells_by(
 /// to `$said` after the verdict's, which is how a question asked of the open
 /// workbook gets its answer out.
 ///
-/// Before any of that it prints `excel` and the handle of Excel's window, on
-/// a line of its own and at once, so that [`powershell`] can set the
-/// [`Guard`] over Excel's process while the script is still running. It is
-/// inside the `try`, so an Excel that will not say is still quit.
-fn asking(at: &Where, control: &Path, package: &Path, then: &str) -> String {
+/// Before any of that it says which application it started, on a line of its
+/// own and at once, so that [`powershell`] can set the [`Guard`] over its
+/// process while the script is still running ([`started`]): `excel` and the
+/// handle of Excel's window, or `word` and the caption the script gave
+/// Word's, since Word gives no handle through COM. It is inside the `try`,
+/// so an application that will not say is still quit.
+///
+/// The two differ only in how each is told to stay quiet, how a package is
+/// opened and closed, and how each is quit, which is what [`Dialect`] holds.
+fn asking(
+    application: Application,
+    at: &Where,
+    control: &Path,
+    package: &Path,
+    then: &str,
+) -> String {
+    let dialect = Dialect::of(application);
+    let open = |path: &Path| dialect.open.replace("{path}", &single_quoted(path));
     format!(
         r#"$ErrorActionPreference = 'Stop'
 try {{
-    $excel = New-Object -ComObject {program}
+    $app = New-Object -ComObject {program}
 }} catch {{
-    Write-Output "unavailable Excel is not installed, or is the Store build, which has no COM interface: $($_.Exception.Message)"
+    Write-Output "unavailable {name} is not installed, or is the Store build, which has no COM interface: $($_.Exception.Message)"
     exit
 }}
-$excel.Visible = $false
-$excel.DisplayAlerts = $false
-$excel.AskToUpdateLinks = $false
+{quiet}
 $said = ''
 try {{
-    [Console]::Out.WriteLine("excel $($excel.Hwnd)")
+    {say}
     $control = $null
-    try {{ $control = $excel.Workbooks.Open('{control}') }} catch {{ }}
+    try {{ $control = {open_control} }} catch {{ }}
     if (-not $control) {{
-        $said = 'unavailable the control package did not open, so it is Excel or this session that is wrong rather than the package under test'
+        $said = 'unavailable the control package did not open, so it is {name} or this session that is wrong rather than the package under test'
     }} else {{
-        $control.Close($false)
+        $control.{close}
         $opened = $null
         $why = ''
-        try {{ $opened = $excel.Workbooks.Open('{package}') }} catch {{ $why = $_.Exception.Message }}
+        try {{ $opened = {open_package} }} catch {{ $why = $_.Exception.Message }}
         if ($opened) {{
             $said = 'clean ' + $opened.Name{then}
-            $opened.Close($false)
+            $opened.{close}
         }} else {{
             $said = 'repair ' + $why
         }}
     }}
 }} finally {{
-    try {{ $excel.Quit() }} catch {{ }}
-    try {{ [System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) | Out-Null }} catch {{ }}
+    try {{ $app.{quit} }} catch {{ }}
+    try {{ [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null }} catch {{ }}
 }}
 Write-Output $said
 "#,
         program = at.as_str(),
-        control = single_quoted(control),
-        package = single_quoted(package),
+        name = application.name(),
+        quiet = dialect.quiet,
+        say = dialect.say,
+        open_control = open(control),
+        open_package = open(package),
+        close = dialect.close,
+        quit = dialect.quit,
         then = then,
     )
+}
+
+/// What [`asking`]'s script says to Excel or to Word where the two differ.
+struct Dialect {
+    /// Told before anything is opened, so that nothing is shown and nothing
+    /// asked.
+    quiet: &'static str,
+    /// The line that says which application started, for [`started`].
+    say: &'static str,
+    /// The call that opens `{path}`.
+    open: &'static str,
+    /// The call, on an opened package, that closes it without saving.
+    close: &'static str,
+    /// The call that quits the application without saving.
+    quit: &'static str,
+}
+
+impl Dialect {
+    fn of(application: Application) -> Self {
+        match application {
+            Application::Excel => Dialect {
+                quiet: "$app.Visible = $false\n$app.DisplayAlerts = $false\n$app.AskToUpdateLinks = $false",
+                say: r#"[Console]::Out.WriteLine("excel $($app.Hwnd)")"#,
+                open: "$app.Workbooks.Open('{path}')",
+                close: "Close($false)",
+                quit: "Quit()",
+            },
+            // `DisplayAlerts = 0` is `wdAlertsNone`. With alerts on, the
+            // probe for #26 saw Word put up a prompt over a package it would
+            // repair and the open wait behind it; with them off the open
+            // throws. `Documents.Open`'s arguments by place: the path, no
+            // conversion dialog, read-only, not added to the recent files,
+            // no passwords, no revert, the format Word chooses, the encoding
+            // Word chooses, not visible, `OpenAndRepair` off, the direction
+            // Word chooses, no encoding dialog. `Quit` takes its
+            // `SaveChanges` by reference, and `0` is `wdDoNotSaveChanges`.
+            Application::Word => Dialect {
+                quiet: "$app.Visible = $false\n$app.DisplayAlerts = 0\n$m = [Type]::Missing",
+                say: "$mark = 'office-oracle-' + [guid]::NewGuid()\n    $app.Caption = $mark\n    [Console]::Out.WriteLine(\"word $mark\")",
+                open: "$app.Documents.Open('{path}', $false, $true, $false, '', '', $false, '', '', 0, $m, $false, $false, $m, $true)",
+                close: "Close(0)",
+                quit: "Quit([ref]0)",
+            },
+        }
+    }
 }
 
 /// A path as the body of a PowerShell single-quoted string, where the only
@@ -412,18 +528,22 @@ fn powershell(script: &str) -> Result<Asked, String> {
 
     let mut first = Vec::new();
     let read_first = out.read_until(b'\n', &mut first);
-    let excel = excel_window(&String::from_utf8_lossy(&first));
-    let guard = match excel.map(|window| (window, screen::process_of(window))) {
-        Some((_, Some(excel))) => Some(Guard::over(excel)),
-        Some((window, None)) => {
+    let started = started(&String::from_utf8_lossy(&first));
+    let window = started.as_ref().and_then(|started| match started {
+        Started::Window(window) => Some(*window),
+        Started::Titled(caption) => screen::titled(WORD_WINDOW, caption),
+    });
+    let guard = match (&started, window.and_then(screen::process_of)) {
+        (Some(started), Some(process)) => Some(Guard::over(process, started.name())),
+        (Some(started), None) => {
             if tracing() {
-                eprintln!("oracle: no process has Excel's window {window}, so nothing guards it");
+                eprintln!("oracle: no process has the window of {started:?}, so nothing guards it");
             }
             None
         }
-        None => None,
+        (None, _) => None,
     };
-    let mut said = match excel {
+    let mut said = match started {
         Some(_) => Vec::new(),
         None => first,
     };
@@ -432,8 +552,8 @@ fn powershell(script: &str) -> Result<Asked, String> {
     let guarded = guard.map(Guard::stood_down).unwrap_or_default();
     let errors = errors.join().unwrap_or_default();
 
-    // What the guard did comes first: the window it ended Excel over is the
-    // reason for whatever the script then made of losing Excel.
+    // What the guard did comes first: the window it ended the application
+    // over is the reason for whatever the script then made of losing it.
     if guarded.ended.is_some() {
         return Ok(Asked {
             said: String::from_utf8_lossy(&said).into_owned(),
@@ -453,11 +573,36 @@ fn powershell(script: &str) -> Result<Asked, String> {
     })
 }
 
-/// The handle of Excel's window, from the line [`asking`]'s script prints
-/// first, or nothing when that line is not it: Excel never started, and the
+/// Which application [`asking`]'s script started, as its first line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Started {
+    /// Excel, and the handle of its window.
+    Window(isize),
+    /// Word, and the caption the script gave its window, which is how the
+    /// window is found: Word gives no handle through COM.
+    Titled(String),
+}
+
+impl Started {
+    /// What a message calls the application.
+    fn name(&self) -> &'static str {
+        match self {
+            Started::Window(_) => Application::Excel.name(),
+            Started::Titled(_) => Application::Word.name(),
+        }
+    }
+}
+
+/// What the line [`asking`]'s script prints first says it started, or
+/// nothing when that line is not it: the application never started, and the
 /// line is the verdict's.
-fn excel_window(line: &str) -> Option<isize> {
-    line.trim().strip_prefix("excel ")?.trim().parse().ok()
+fn started(line: &str) -> Option<Started> {
+    let line = line.trim();
+    if let Some(handle) = line.strip_prefix("excel ") {
+        return handle.trim().parse().ok().map(Started::Window);
+    }
+    let caption = line.strip_prefix("word ")?.trim();
+    (!caption.is_empty()).then(|| Started::Titled(caption.to_owned()))
 }
 
 /// One of Excel's windows, as a look found it.
@@ -524,6 +669,12 @@ impl fmt::Display for Window {
     }
 }
 
+/// Whether `window` is the application's own, Excel's or Word's: the
+/// application at work, never something asking.
+fn is_own(window: &Window) -> bool {
+    window.class == EXCEL_WINDOW || window.class == WORD_WINDOW
+}
+
 /// What the [`Guard`] does about one window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Next {
@@ -542,7 +693,7 @@ enum Next {
 /// and that one if pressing did not take it away, is waited on for
 /// [`LEFT_UP`] and then ended. Excel's own windows are left.
 fn guarding(window: &Window, up_for: Duration, pressed: bool) -> Next {
-    if window.class == EXCEL_WINDOW {
+    if is_own(window) {
         return Next::Wait;
     }
     if !pressed && window.is_visual_basic_prompt() {
@@ -580,11 +731,11 @@ struct Guard {
 
 impl Guard {
     /// Start looking at the windows of the Excel that is process `excel`.
-    fn over(excel: u32) -> Self {
+    fn over(excel: u32, name: &'static str) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let looking = {
             let done = Arc::clone(&done);
-            thread::spawn(move || guard(excel, &done))
+            thread::spawn(move || guard(excel, name, &done))
         };
         Guard { done, looking }
     }
@@ -596,7 +747,7 @@ impl Guard {
     }
 }
 
-fn guard(excel: u32, done: &AtomicBool) -> Guarded {
+fn guard(excel: u32, name: &str, done: &AtomicBool) -> Guarded {
     let mut seen: HashMap<isize, Instant> = HashMap::new();
     let mut pressed: HashSet<isize> = HashSet::new();
     let mut guarded = Guarded::default();
@@ -609,8 +760,8 @@ fn guard(excel: u32, done: &AtomicBool) -> Guarded {
         pressed.retain(|handle| seen.contains_key(handle));
         for window in &look {
             let since = *seen.entry(window.handle).or_insert_with(|| {
-                if tracing() && window.class != EXCEL_WINDOW {
-                    eprintln!("oracle: Excel showed {window}");
+                if tracing() && !is_own(window) {
+                    eprintln!("oracle: {name} showed {window}");
                 }
                 now
             });
@@ -626,7 +777,7 @@ fn guard(excel: u32, done: &AtomicBool) -> Guarded {
                 }
                 Next::End => {
                     if tracing() {
-                        eprintln!("oracle: ended Excel, which was showing {window}");
+                        eprintln!("oracle: ended {name}, which was showing {window}");
                     }
                     end(excel);
                     guarded.ended = Some(window.to_string());
@@ -666,6 +817,7 @@ mod screen {
 
     #[link(name = "user32")]
     unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
         fn EnumWindows(each: Each, with: isize) -> i32;
         fn EnumChildWindows(parent: Hwnd, each: Each, with: isize) -> i32;
         fn GetWindowThreadProcessId(window: Hwnd, process: *mut u32) -> u32;
@@ -691,6 +843,15 @@ mod screen {
         // handle is answered with 0, not undefined behaviour.
         unsafe { GetWindowThreadProcessId(window, &mut process) };
         (process != 0).then_some(process)
+    }
+
+    /// The top-level window of class `class` titled `title`, seen or not.
+    pub(super) fn titled(class: &str, title: &str) -> Option<Hwnd> {
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (class, title) = (wide(class), wide(title));
+        // SAFETY: both are nul-terminated and outlive the call.
+        let window = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+        (window != 0).then_some(window)
     }
 
     /// Every visible top-level window of process `excel`, read.
@@ -821,6 +982,10 @@ mod screen {
         None
     }
 
+    pub(super) fn titled(_class: &str, _title: &str) -> Option<isize> {
+        None
+    }
+
     pub(super) fn look(_excel: u32) -> Vec<Window> {
         Vec::new()
     }
@@ -848,7 +1013,7 @@ mod screen {
 /// the answer, as on the Mac. The cell would say `#NAME?` in English, a
 /// function Excel cannot find, which is true and says less (#6, #8).
 pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
-    let (said, would_not_load) = said_by(at, package, &running(function))?;
+    let (said, would_not_load) = said_by(Application::Excel, at, package, &running(function))?;
     if tracing() {
         eprintln!("oracle: {function} said {said:?}");
     }
@@ -1149,11 +1314,124 @@ mod tests {
     /// otherwise it is the verdict's line and no window.
     #[test]
     fn the_first_line_names_excels_window_or_is_the_verdict() {
-        assert_eq!(excel_window("excel 1312\r\n"), Some(1312));
-        assert_eq!(excel_window("excel -2147\r\n"), Some(-2147));
-        assert_eq!(excel_window("unavailable Excel is not installed\r\n"), None);
-        assert_eq!(excel_window("excel \r\n"), None);
-        assert_eq!(excel_window(""), None);
+        assert_eq!(started("excel 1312\r\n"), Some(Started::Window(1312)));
+        assert_eq!(started("excel -2147\r\n"), Some(Started::Window(-2147)));
+        assert_eq!(started("unavailable Excel is not installed\r\n"), None);
+        assert_eq!(started("excel \r\n"), None);
+        assert_eq!(started(""), None);
+    }
+
+    /// Word has no window handle to give through COM, so its first line is
+    /// the caption the script gave Word's window, by which the window is
+    /// found; otherwise it is the verdict's line.
+    #[test]
+    fn the_first_line_names_words_caption_or_is_the_verdict() {
+        assert_eq!(
+            started("word office-oracle-1f2e\r\n"),
+            Some(Started::Titled("office-oracle-1f2e".to_owned()))
+        );
+        assert_eq!(started("unavailable Word is not installed\r\n"), None);
+        assert_eq!(started("word \r\n"), None);
+    }
+
+    /// What the guard's trace calls the application it watches.
+    #[test]
+    fn what_started_is_named_for_the_trace() {
+        assert_eq!(Started::Window(1).name(), "Excel");
+        assert_eq!(Started::Titled("m".to_owned()).name(), "Word");
+    }
+
+    /// Word's own window is Word at work, as Excel's is, and is never ended
+    /// over however long it is up.
+    #[test]
+    fn words_own_window_is_left() {
+        let word = Window {
+            handle: 9,
+            title: "office-oracle-1f2e".to_owned(),
+            class: WORD_WINDOW.to_owned(),
+            ..Window::default()
+        };
+        assert_eq!(guarding(&word, LEFT_UP * 10, false), Next::Wait);
+    }
+
+    /// The prompt Word puts up when its alerts are on, as the probe for #26
+    /// saw it: a `NUIDialog` titled *Microsoft Word* whose words and buttons
+    /// Windows cannot read. It is nothing the guard knows, so it is ended
+    /// after [`LEFT_UP`] and never pressed.
+    #[test]
+    fn words_prompt_is_ended_and_never_pressed() {
+        let prompt = Window {
+            handle: 10,
+            title: "Microsoft Word".to_owned(),
+            class: "NUIDialog".to_owned(),
+            ..Window::default()
+        };
+        assert_eq!(guarding(&prompt, LEFT_UP - EVERY, false), Next::Wait);
+        assert_eq!(guarding(&prompt, LEFT_UP, false), Next::End);
+    }
+
+    /// Word's script opens the control and then the package the way the
+    /// probe for #26 opened them: alerts off, so a package Word would repair
+    /// throws rather than waiting behind a prompt; read-only and without
+    /// repair; each closed without saving and Word quit without saving.
+    #[test]
+    fn words_script_opens_read_only_without_repair_and_alerts_off() {
+        let script = asking(
+            Application::Word,
+            &Where("Word.Application".to_owned()),
+            Path::new(r"C:\t\control.docx"),
+            Path::new(r"C:\t\it's.docx"),
+            "",
+        );
+        assert!(
+            script.contains("New-Object -ComObject Word.Application"),
+            "{script}"
+        );
+        assert!(script.contains("$app.DisplayAlerts = 0"), "{script}");
+        let control = script.find(r"Open('C:\t\control.docx', $false, $true, $false, '', '', $false, '', '', 0, $m, $false, $false, $m, $true)");
+        let package = script.find(r"Open('C:\t\it''s.docx', $false, $true, $false, '', '', $false, '', '', 0, $m, $false, $false, $m, $true)");
+        assert!(control.is_some() && package.is_some(), "{script}");
+        assert!(control < package, "the control is opened first: {script}");
+        assert!(script.contains("$app.Quit([ref]0)"), "{script}");
+        assert!(
+            script.contains("[Console]::Out.WriteLine(\"word $mark\")"),
+            "{script}"
+        );
+    }
+
+    /// Excel's script is the one it was before Word had one.
+    #[test]
+    fn excels_script_is_unchanged_by_words() {
+        let script = asking(
+            Application::Excel,
+            &Where::installed(),
+            Path::new(r"C:\t\control.xlsx"),
+            Path::new(r"C:\t\a.xlsm"),
+            "",
+        );
+        assert!(script.contains("$app.DisplayAlerts = $false"), "{script}");
+        assert!(
+            script.contains("Workbooks.Open('C:\\t\\a.xlsm')"),
+            "{script}"
+        );
+        assert!(script.contains("excel $($app.Hwnd)"), "{script}");
+    }
+
+    /// #15 holds for Word too: a throw over a package another program holds
+    /// is no answer, and says it was Word that could not open it.
+    #[test]
+    fn a_throw_while_held_elsewhere_names_the_application() {
+        let said = "repair The file appears to be corrupted.";
+        let Some(Verdict::Unavailable(why)) =
+            held_elsewhere(Application::Word, said, Path::new("a.docx"), || true)
+        else {
+            panic!("a held package is no answer")
+        };
+        assert_eq!(
+            why,
+            "another program has the package open, so Word could not open it: a.docx \
+             (Word said: The file appears to be corrupted.)"
+        );
     }
 
     /// #15: an open that threw while another program holds the package for
@@ -1165,7 +1443,7 @@ mod tests {
         let said = "repair Microsoft Excel cannot access the file.\r\n\r\n• It is in use.";
 
         assert_eq!(
-            held_elsewhere(said, package, || true),
+            held_elsewhere(Application::Excel, said, package, || true),
             Some(Verdict::Unavailable(
                 r"another program has the package open, so Excel could not open it: C:\work\Book [v2].xlsm (Excel said: Microsoft Excel cannot access the file. • It is in use.)"
                     .to_owned()
@@ -1178,7 +1456,10 @@ mod tests {
     fn a_throw_while_the_package_is_not_held_is_still_repair() {
         let said = "repair Excel cannot open the file";
 
-        assert_eq!(held_elsewhere(said, Path::new("a.xlsm"), || false), None);
+        assert_eq!(
+            held_elsewhere(Application::Excel, said, Path::new("a.xlsm"), || false),
+            None
+        );
         assert_eq!(read(said), Verdict::Repair(None));
     }
 
@@ -1194,7 +1475,7 @@ mod tests {
             "Exception calling Open",
         ] {
             assert_eq!(
-                held_elsewhere(said, Path::new("a.xlsm"), || panic!(
+                held_elsewhere(Application::Excel, said, Path::new("a.xlsm"), || panic!(
                     "{said:?} is not a throw"
                 )),
                 None

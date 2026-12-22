@@ -9,7 +9,7 @@ Office application can say whether it will open the result without complaint,
 so the tools ask it through this crate, or through its command from a test
 suite in another language. On a Mac it hands the application the package
 through LaunchServices and reads the verdict off the screen. On Windows it
-drives Excel through COM, and does not ask Word yet (#26).
+drives Excel and Word through COM.
 `docs/adr/0001-the-oracle-hands-excel-the-file-and-reads-the-screen.md`
 says why the Mac backend works the way it does, and `src/windows.rs` covers the Windows backend.
 
@@ -37,7 +37,7 @@ fn what_we_wrote_opens_clean() {
 ```
 
 `Verdict::Repair` carries the words the application showed, or `None` where it
-showed none, as on Windows, where Excel only throws. They are in Office's
+showed none, as on Windows, where Excel and Word only throw. They are in Office's
 display language, so a test that must hold in any language matches
 `Verdict::Repair(_)`.
 
@@ -162,8 +162,8 @@ xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
 - **`OFFICE_ORACLE_TRACE`.** Set to anything, it prints what the application was seen to
   do. Start here when a case times out. On the Mac that is every look that
   differed from the one before: each window it had up, its title, its
-  kind, its words and its buttons. On Windows it is each window Excel put up,
-  and what the guard did about it.
+  kind, its words and its buttons. On Windows it is each window Excel or Word
+  put up, and what the guard did about it.
 - **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
   keeps its name because the packages are all Excel's. It
   names a directory of packages saved by hand:
@@ -215,9 +215,11 @@ control and `control/needs-repair.docx`, both written by
 opens meanwhile.
 
 On Windows the same cases run with `cargo test -- --ignored --test-threads=1`.
-The Windows backend opens the control first, to prove that Excel and the
-session are working, and its cases also ask whether a window the guard does
-not answer ends Excel.
+The Windows backend opens the control first, to prove that the application
+and the session are working, and its cases also ask whether a window the
+guard does not answer ends Excel. Word's control and
+`control/needs-repair.docx` are asked there as on the Mac; Word there only
+throws over the repair case, so its verdict carries no words (#26).
 
 ## Licence
 
