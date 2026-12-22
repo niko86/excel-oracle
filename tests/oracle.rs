@@ -370,6 +370,11 @@ mod on_windows {
     /// should end this`, and whose `Module1` holds `Probe`. vbasplice's
     /// fixture builder wrote it, and Excel never saved it, so it holds no
     /// user's name and is kept here.
+    ///
+    /// Its `ThisWorkbook` must keep its `Attribute` lines, `VB_Base` among
+    /// them, which `vbasplice get control/shows-a-message.xlsm ThisWorkbook`
+    /// prints. A copy without them opened clean with no message on Excel
+    /// 16.0.20527 on 2026-12-22 (#30).
     const SHOWS_A_MESSAGE: &[u8] = include_bytes!("../control/shows-a-message.xlsm");
 
     /// #10: a window the guard does not answer ends Excel, and the package
@@ -385,8 +390,8 @@ mod on_windows {
     /// such as no Excel at all, goes to `decided` as it would there.
     ///
     /// The window's title is Excel's, and in Excel's language: this holds the
-    /// English Excel it was recorded on (#10). What the Mac does with this package
-    /// is not yet known.
+    /// English Excel it was recorded on (#10). #10 also records what the Mac does with
+    /// such a package.
     ///
     /// An Excel an earlier case left can still be exiting when this starts, so
     /// it waits up to [`EARLIER_EXCEL_EXITS_WITHIN`] for none to be running

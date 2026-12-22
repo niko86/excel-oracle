@@ -214,7 +214,7 @@ and the session are working. Three more cases are compiled only there. One of
 them opens `control/shows-a-message.xlsm`, whose `Workbook_Open` shows a
 message box, and holds that a window the guard does not answer ends Excel and
 is named (#10). vbasplice's fixture builder wrote that package, and Excel
-never saved it. What the Mac does with it is not yet known. Word's control and
+never saved it. #10 records what the Mac does with such a package. Word's control and
 `control/needs-repair.docx` are asked there as on the Mac; Word there only
 throws over the repair case, so its verdict carries no words (#26).
 
