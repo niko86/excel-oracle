@@ -704,23 +704,36 @@ fn the_word_control_opens_clean() {
 }
 
 /// A Word package whose document has its elements out of order needs repair,
-/// and the verdict carries what Word for Mac 16.118 was seen to say of it on
-/// 2026-12-22, through the library and through the command. The words are an
-/// English Word's, which is the only one whose dialogs the backend knows.
+/// through the library and through the command.
+///
+/// On the Mac the verdict carries what Word for Mac 16.118 was seen to say of
+/// it on 2026-12-22. The words are an English Word's, which is the only one
+/// whose dialogs the backend knows. On Windows Word only throws, as Excel
+/// does there, so the verdict carries no words: what the throw says is COM's
+/// account, not anything Word showed (the probe for #26, Word 16.0.20625 on
+/// 2026-12-22).
 #[test]
 #[ignore = "drives Word"]
 fn a_word_package_with_its_elements_out_of_order_needs_repair() {
-    const SAYS: &str = "Word found unreadable content in needs-repair.docx. Do you want to \
-                        recover the contents of this document? If you trust the source of this \
-                        document, click Yes.";
+    #[cfg(not(target_os = "windows"))]
+    const SAYS: Option<&str> = Some(
+        "Word found unreadable content in needs-repair.docx. Do you want to recover the \
+         contents of this document? If you trust the source of this document, click Yes.",
+    );
+    #[cfg(target_os = "windows")]
+    const SAYS: Option<&str> = None;
     let package = Copied::written("word-repair", "needs-repair.docx", WORD_NEEDS_REPAIR);
 
     let Some(said) = asked(&package.path) else {
         return;
     };
-    assert_eq!(said, Verdict::Repair(Some(SAYS.to_owned())));
+    assert_eq!(said, Verdict::Repair(SAYS.map(str::to_owned)));
     let (exit, out, _) = commanded(&["opened".as_ref(), package.path.as_os_str()]);
-    assert_eq!((exit, out), (Some(1), format!("repair: {SAYS}\n")));
+    let line = match SAYS {
+        Some(says) => format!("repair: {says}\n"),
+        None => "repair\n".to_owned(),
+    };
+    assert_eq!((exit, out), (Some(1), line));
 }
 
 /// A package somebody opens for themselves while a question is being asked:
@@ -957,8 +970,7 @@ fn a_word_package_that_cannot_be_read_is_no_answer() {
 }
 
 /// A Word package is Word's to answer for: a machine without Word says it is
-/// Word that is missing, and on Windows, where nothing asks Word yet (#26),
-/// Excel is not handed the package in its place.
+/// Word that is missing, and Excel is not handed the package in its place.
 #[test]
 fn a_word_package_is_not_answered_for_by_excel() {
     let package = Copied::written("no-word", "control.docx", WORD_CONTROL);
@@ -967,9 +979,7 @@ fn a_word_package_is_not_answered_for_by_excel() {
         panic!("there is no Word there, so there is no verdict to be had")
     };
     assert!(
-        why.contains("Word is not installed")
-            || why.contains("asks Word on Windows yet")
-            || why.contains("no oracle backend"),
+        why.contains("Word is not installed") || why.contains("no oracle backend"),
         "{why}"
     );
 }
