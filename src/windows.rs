@@ -1334,6 +1334,13 @@ mod tests {
         assert_eq!(started("word \r\n"), None);
     }
 
+    /// What the guard's trace calls the application it watches.
+    #[test]
+    fn what_started_is_named_for_the_trace() {
+        assert_eq!(Started::Window(1).name(), "Excel");
+        assert_eq!(Started::Titled("m".to_owned()).name(), "Word");
+    }
+
     /// Word's own window is Word at work, as Excel's is, and is never ended
     /// over however long it is up.
     #[test]
