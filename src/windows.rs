@@ -1378,7 +1378,7 @@ mod tests {
     fn words_script_opens_read_only_without_repair_and_alerts_off() {
         let script = asking(
             Application::Word,
-            &Where::installed_for(Application::Word),
+            &Where("Word.Application".to_owned()),
             Path::new(r"C:\t\control.docx"),
             Path::new(r"C:\t\it's.docx"),
             "",
