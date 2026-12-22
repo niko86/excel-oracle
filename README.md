@@ -165,6 +165,7 @@ xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
   kind, its words and its buttons. On Windows it is each window Excel put up,
   and what the guard did about it.
 - **`EXCEL_ORACLE_PACKAGES`.** Used only by this crate's own ignored cases. It
+  keeps its name because the packages are all Excel's. It
   names a directory of packages saved by hand:
   - `returns-old.xlsm`, whose one module holds `Probe` returning `"old"`;
   - `raises.xlsm`, whose `Probe` raises an error;

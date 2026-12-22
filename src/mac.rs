@@ -66,7 +66,7 @@ impl Application {
     }
 
     /// What its scripting dictionary calls an open package.
-    fn holds(self) -> &'static str {
+    fn calls_a_package(self) -> &'static str {
         match self {
             Application::Excel => "workbook",
             Application::Word => "document",
@@ -77,8 +77,7 @@ impl Application {
 /// How long to leave between an application going and the next one being asked for.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(2000);
 
-pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
-    let application = Application::of(package).unwrap_or(Application::Excel);
+pub(crate) fn opened_by(application: Application, at: &Where, package: &Path) -> Verdict {
     if application == Application::Word {
         // Word says the same of a package it may not read as of one it cannot
         // make sense of, so the first is ruled out before Word is asked.
@@ -122,13 +121,13 @@ fn open_then<T>(
     if let Some(refusal) = readied(application) {
         return Err(Verdict::Unavailable(refusal));
     }
-    let outcome = match application {
+    let verdict = match application {
         Application::Excel => watched(application, package),
         Application::Word => after_the_control(application, package),
     };
-    let outcome = answered_clean(outcome, ask);
+    let answer = answered_clean(verdict, ask);
     tidied(application);
-    outcome
+    answer
 }
 
 /// The verdict on `package`, once the control is open clean beside it. A
@@ -319,7 +318,11 @@ impl Window {
             .iter()
             .map(String::as_str)
             .filter(|text| !text.is_empty())
-            .filter(|text| !["Microsoft Excel", "Microsoft Word"].contains(text))
+            .filter(|text| {
+                ![Application::Excel, Application::Word]
+                    .map(Application::process)
+                    .contains(text)
+            })
             .collect();
         (!words.is_empty()).then(|| words.join(" "))
     }
@@ -450,7 +453,9 @@ const WORD_WOULD_NOT_OPEN: &str = "Word experienced an error trying to open the 
 /// and not merely hold its name, because the control's window is up too. Word
 /// titles a window with the package's name less its extension, square
 /// brackets kept, and puts `  -  Compatibility Mode` after it for a package
-/// that asks for no later mode. All of it was seen on Word for Mac 16.118 on
+/// that asks for no later mode, and `  -  Read-Only` before that for one it may
+/// not write. A copy it recovered is titled `Document1`, so a recovery never
+/// reads as a clean open. All of it was seen on Word for Mac 16.118 on
 /// 2026-12-22 (#25). Anything else is waited through.
 fn opening_in_word(look: &[Window], name: &str) -> Next<Verdict> {
     for window in look.iter().filter(|window| window.is_dialog()) {
@@ -485,7 +490,8 @@ fn opening_in_word(look: &[Window], name: &str) -> Next<Verdict> {
 
 /// The rule for what follows Word's offer being answered `No`: Word says it
 /// could not open the package, and that is dismissed, because Word will not
-/// quit while it is up.
+/// quit while it is up: told to, it answered *User cancelled. (-128)* on Word
+/// for Mac 16.118 on 2026-12-22.
 fn declined(look: &[Window]) -> Next<()> {
     match look
         .iter()
@@ -945,7 +951,7 @@ fn readied(application: Application) -> Option<String> {
     if !running(application) {
         return None;
     }
-    let (name, held) = (application.name(), application.holds());
+    let (name, held) = (application.name(), application.calls_a_package());
     let showing = windows(application).unwrap_or(1);
     match holding(application) {
         Ok(open) if open > 0 => Some(format!(
@@ -1010,7 +1016,7 @@ fn gone(application: Application) -> bool {
 
 /// How many packages the application has open.
 fn holding(application: Application) -> Result<u32, String> {
-    let held = application.holds();
+    let held = application.calls_a_package();
     let said = tell(
         application,
         &format!("set n to (count of {held}s)\nreturn n as text"),
@@ -1143,7 +1149,7 @@ fn tidied(application: Application) {
     }
     let _ = tell(
         application,
-        &format!("close every {} saving no", application.holds()),
+        &format!("close every {} saving no", application.calls_a_package()),
     );
     closed_down(application, None);
 }
@@ -1433,6 +1439,21 @@ mod tests {
         assert_eq!(
             opening_in_word(&[document("Modern [v1]")], "Modern [v1].docx"),
             clean
+        );
+        assert_eq!(
+            opening_in_word(
+                &[document("locked  -  Read-Only  -  Compatibility Mode")],
+                "locked.docx"
+            ),
+            clean
+        );
+        assert_eq!(
+            opening_in_word(
+                &[document("Document1  -  Compatibility Mode")],
+                "recovered.docx"
+            ),
+            Next::Wait,
+            "a copy Word recovered is not the package"
         );
         for other in ["control.docx", "a.docx", "nested-last.docx", ""] {
             assert_eq!(

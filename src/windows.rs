@@ -136,8 +136,8 @@ const VISUAL_BASIC: &str = "Microsoft Visual Basic";
 /// never takes one for a prompt.
 const EXCEL_WINDOW: &str = "XLMAIN";
 
-pub(crate) fn opened_by(at: &Where, package: &Path) -> Verdict {
-    if Application::of(package) == Ok(Application::Word) {
+pub(crate) fn opened_by(application: Application, at: &Where, package: &Path) -> Verdict {
+    if application == Application::Word {
         return Verdict::Unavailable("nothing here asks Word on Windows yet (#26)".to_owned());
     }
     match said_by(at, package, "") {

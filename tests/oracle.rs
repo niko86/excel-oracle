@@ -12,8 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use office_oracle::{
-    Application, CONTROL, Protection, REQUIRE, Ran, TRACE, Verdict, WORD_CONTROL, Where, asked,
-    asked_r1c1, asked_ran, asked_shown, decided, opened, opened_by, protections, ran, requires,
+    Application, CONTROL, Protection, Ran, TRACE, Verdict, WORD_CONTROL, Where, asked, asked_r1c1,
+    asked_ran, asked_shown, decided, opened, opened_by, protections, ran, required, requires,
     shown_in,
 };
 
@@ -433,10 +433,7 @@ fn ended_naming_the_window(
         panic!("{question}: a window nobody answered is no answer, not {said:?}")
     };
     if !why.contains("nobody was there to answer") {
-        decided(
-            Verdict::Unavailable(why),
-            requires(std::env::var(REQUIRE).ok().as_deref()),
-        );
+        decided(Verdict::Unavailable(why), required());
         return false;
     }
     assert_eq!(
@@ -590,10 +587,7 @@ fn never_repair(question: &str, said: Result<Ran, Verdict>) {
     );
     if let Err(Verdict::Unavailable(why)) = said {
         if !why.contains("another program has the package open") {
-            decided(
-                Verdict::Unavailable(why),
-                requires(std::env::var(REQUIRE).ok().as_deref()),
-            );
+            decided(Verdict::Unavailable(why), required());
         }
     }
 }

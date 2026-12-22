@@ -1,16 +1,7 @@
 //! What the command `office-oracle` is asked, and what it answers.
 //!
-//! It takes one question, `opened`, and one package, and prints one line on
-//! stdout and exits to match:
-//!
-//! | Verdict | Line | Exit |
-//! |---|---|---|
-//! | Clean | `clean` | 0 |
-//! | Repair | `repair` or `repair: <the words>` | 1 |
-//! | Unavailable | `unavailable: <why>` | 2 |
-//!
-//! A command it cannot act on prints a sentence on stderr, nothing on stdout,
-//! and exits [`MISUSED`].
+//! The README's *The command* has the lines and exit codes, and ADR-0004 why
+//! they are what they are.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -52,7 +43,7 @@ pub fn answered(args: &[OsString], ask: impl FnOnce(&Path) -> Verdict) -> Result
     let package = Path::new(package);
     Application::of(package)?;
     if !package.is_file() {
-        return Err(format!("there is no package at {}", package.display()));
+        return Err(format!("no package can be found at {}", package.display()));
     }
     Ok(said(ask(package)))
 }
@@ -79,7 +70,7 @@ mod tests {
     /// This crate's Word control: a package that is there to be asked about.
     const THERE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/control/control.docx");
 
-    fn said(verdict: Verdict) -> Result<Said, String> {
+    fn answering(verdict: Verdict) -> Result<Said, String> {
         answered(&["opened".into(), THERE.into()], |package| {
             assert_eq!(package, Path::new(THERE));
             verdict
@@ -95,16 +86,16 @@ mod tests {
 
     #[test]
     fn a_clean_open_is_clean_and_exits_0() {
-        assert_eq!(said(Verdict::Clean), line("clean", 0));
+        assert_eq!(answering(Verdict::Clean), line("clean", 0));
     }
 
     /// The words may run over several lines, as Word's do, and are printed on
     /// one, because a caller reads one.
     #[test]
     fn a_repair_is_printed_with_its_words_on_one_line_and_exits_1() {
-        assert_eq!(said(Verdict::Repair(None)), line("repair", 1));
+        assert_eq!(answering(Verdict::Repair(None)), line("repair", 1));
         assert_eq!(
-            said(Verdict::Repair(Some(
+            answering(Verdict::Repair(Some(
                 "Word experienced an error trying to open the file.\nTry these suggestions."
                     .to_owned()
             ))),
@@ -118,7 +109,7 @@ mod tests {
     #[test]
     fn no_answer_is_printed_with_why_on_one_line_and_exits_2() {
         assert_eq!(
-            said(Verdict::Unavailable("Word is\r\nnot installed".to_owned())),
+            answering(Verdict::Unavailable("Word is\r\nnot installed".to_owned())),
             line("unavailable: Word is not installed", 2)
         );
     }

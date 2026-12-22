@@ -87,3 +87,9 @@ nothing on screen.
   not answer it this way: nothing here about sandboxes, LaunchServices or
   System Events crosses over, which is why the interface is one operation
   returning clean, repair or unavailable and nothing more.
+- Word is asked the same way since #25, and a repair carries the words the
+  application showed. Word opens a control first, which Excel on the Mac does
+  not: of a package it cannot open at all, Word says only that it
+  *experienced an error trying to open the file* and suggests checking
+  permissions, memory and disk space, so a control open beside it is what
+  says the fault is the package's.

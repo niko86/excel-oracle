@@ -11,6 +11,16 @@ such as an `.xlsx` or `.xlsm`, or a Word `.docx`.
 _Avoid_: file, workbook, document (those are what the application has open,
 once it has)
 
+**Office application**:
+The program a package is for and the oracle asks: Excel for an `.xlsx` or
+`.xlsm`, Word for a `.docx`.
+_Avoid_: app, program, host
+
+**Command**:
+`office-oracle opened <package>`, which answers a verdict to a test suite in
+any language, as one line and an exit code. It reports and holds no policy.
+_Avoid_: CLI, tool, binary
+
 **Verdict**:
 What the Office application made of opening a package: clean, repair with the
 words it showed, or no answer and why.

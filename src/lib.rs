@@ -269,14 +269,19 @@ const NOWHERE: &str = "nowhere this build knows to look";
 /// the machine, so the oracle refuses rather than closing something it did
 /// not open.
 pub fn opened(package: &Path) -> Verdict {
-    let application = Application::of(package).unwrap_or(Application::Excel);
-    opened_by(&Where::installed_for(application), package)
+    opened_by(&Where::installed_for(asked_of(package)), package)
+}
+
+/// The application [`opened`] asks about `package`: the one its extension
+/// chooses, and Excel where it chooses none.
+fn asked_of(package: &Path) -> Application {
+    Application::of(package).unwrap_or(Application::Excel)
 }
 
 /// The oracle, told where the application is. Only [`opened`] and a test
 /// simulating a machine without it have any business saying.
 pub fn opened_by(at: &Where, package: &Path) -> Verdict {
-    backend::opened_by(at, package)
+    backend::opened_by(asked_of(package), at, package)
 }
 
 /// Ask Excel to open `package` and say, for each of `cells` on its first
@@ -404,12 +409,12 @@ fn without_question(words: &str) -> Option<&str> {
 /// than answering.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod none {
-    use super::{Protection, Ran, Reading, Verdict, Where};
+    use super::{Application, Protection, Ran, Reading, Verdict, Where};
     use std::path::Path;
 
     const NO_BACKEND: &str = "there is no oracle backend for this platform";
 
-    pub(crate) fn opened_by(_at: &Where, _package: &Path) -> Verdict {
+    pub(crate) fn opened_by(_application: Application, _at: &Where, _package: &Path) -> Verdict {
         Verdict::Unavailable(NO_BACKEND.to_owned())
     }
 
@@ -554,21 +559,21 @@ pub fn asked_protection(
     package: &Path,
     cells: &[&str],
 ) -> Option<Result<Vec<Protection>, Verdict>> {
-    answered(|| protection(package, cells))
+    under_policy(|| protection(package, cells))
 }
 
 /// Ask the oracle what Excel shows in `cells`, and say what a test should do
 /// about no answer: `None` to skip, as for [`asked`]. A package Excel would
 /// not open clean is an answer, and comes back as its verdict.
 pub fn asked_shown(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
-    answered(|| shown(package, cells))
+    under_policy(|| shown(package, cells))
 }
 
 /// What a question comes to under the skip-or-require policy: the answer, a
 /// verdict that is one, or `None` to skip. The policy is read before the
 /// question is asked, so that a run setting it by its old name fails at once
 /// and whatever the answer would have been.
-fn answered<T>(ask: impl FnOnce() -> Result<T, Verdict>) -> Option<Result<T, Verdict>> {
+fn under_policy<T>(ask: impl FnOnce() -> Result<T, Verdict>) -> Option<Result<T, Verdict>> {
     let required = required();
     match ask() {
         Ok(said) => Some(Ok(said)),
@@ -580,7 +585,7 @@ fn answered<T>(ask: impl FnOnce() -> Result<T, Verdict>) -> Option<Result<T, Ver
 /// about no answer: `None` to skip, as for [`asked`]. A package Excel would
 /// not open clean is an answer, and comes back as its verdict.
 pub fn asked_r1c1(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, Verdict>> {
-    answered(|| r1c1(package, cells))
+    under_policy(|| r1c1(package, cells))
 }
 
 /// Ask the oracle to run `function` in `package`, and say what a test should
@@ -588,7 +593,7 @@ pub fn asked_r1c1(package: &Path, cells: &[&str]) -> Option<Result<Vec<String>, 
 /// not open clean is an answer, and comes back as its verdict; so is a
 /// function that failed, as [`Ran::Failed`].
 pub fn asked_ran(package: &Path, function: &str) -> Option<Result<Ran, Verdict>> {
-    answered(|| ran(package, function))
+    under_policy(|| ran(package, function))
 }
 
 /// What a test does about an answer, apart from the asking so that both
@@ -630,12 +635,14 @@ fn unheard(why: &str) -> bool {
         .insert(why.to_owned())
 }
 
-/// Whether the environment says an oracle must be there.
+/// Whether the environment says an oracle must be there: what [`decided`]
+/// is given by every `asked` function here, and by a caller that asks one of
+/// the others and decides for itself.
 ///
 /// [`REQUIRE`] was `EXCEL_ORACLE` while this crate asked only Excel. A run
 /// that sets the old name and not the new one fails, because a `require` that
 /// quietly stopped being read would make every skip look like a verdict.
-fn required() -> bool {
+pub fn required() -> bool {
     let set_to = std::env::var_os(REQUIRE);
     assert!(
         set_to.is_some() || std::env::var_os(WAS_REQUIRE).is_none(),
