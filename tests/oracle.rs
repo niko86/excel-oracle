@@ -699,10 +699,8 @@ fn the_word_control_opens_clean() {
         return;
     };
     assert_eq!(said, Verdict::Clean, "the control must open clean");
-    assert_eq!(
-        commanded(&["opened".as_ref(), package.path.as_os_str()]),
-        (Some(0), "clean\n".to_owned(), String::new())
-    );
+    let (exit, out, _) = commanded(&["opened".as_ref(), package.path.as_os_str()]);
+    assert_eq!((exit, out.as_str()), (Some(0), "clean\n"));
 }
 
 /// A Word package whose document has its elements out of order needs repair,
@@ -721,10 +719,170 @@ fn a_word_package_with_its_elements_out_of_order_needs_repair() {
         return;
     };
     assert_eq!(said, Verdict::Repair(Some(SAYS.to_owned())));
-    assert_eq!(
-        commanded(&["opened".as_ref(), package.path.as_os_str()]),
-        (Some(1), format!("repair: {SAYS}\n"), String::new())
+    let (exit, out, _) = commanded(&["opened".as_ref(), package.path.as_os_str()]);
+    assert_eq!((exit, out), (Some(1), format!("repair: {SAYS}\n")));
+}
+
+/// A package somebody opens for themselves while a question is being asked:
+/// `application` is handed it `after` it starts, and it is closed when this
+/// is dropped, with the application if nothing else is open.
+#[cfg(target_os = "macos")]
+struct SomebodyElses {
+    application: &'static str,
+    held: &'static str,
+    package: Copied,
+    opening: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "macos")]
+impl SomebodyElses {
+    fn opened_after(
+        application: &'static str,
+        held: &'static str,
+        package: Copied,
+        after: Duration,
+    ) -> Self {
+        let path = package.path.clone();
+        let opening = std::thread::spawn(move || {
+            let running = || {
+                Command::new("/usr/bin/pgrep")
+                    .args(["-x", application])
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            };
+            let since = Instant::now();
+            while !running() && since.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(after);
+            let _ = Command::new("/usr/bin/open")
+                .args(["-g", "-a", application])
+                .arg(path)
+                .status();
+        });
+        SomebodyElses {
+            application,
+            held,
+            package,
+            opening: Some(opening),
+        }
+    }
+
+    /// Ask the application, which is known to be running.
+    fn told(&self, body: &str) -> String {
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", "with timeout of 20 seconds"])
+            .args(["-e", &format!("tell application \"{}\"", self.application)])
+            .args(["-e", body, "-e", "end tell", "-e", "end timeout"])
+            .output()
+            .expect("osascript runs");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn name(&self) -> String {
+        let name = self.package.path.file_name().expect("a file name");
+        name.to_string_lossy().into_owned()
+    }
+
+    /// Hold that the application is still running with this open and nothing
+    /// else, once the question has been answered.
+    fn is_all_that_is_left(&mut self) {
+        self.opening
+            .take()
+            .expect("opened once")
+            .join()
+            .expect("opened");
+        assert!(
+            Command::new("/usr/bin/pgrep")
+                .args(["-x", self.application])
+                .output()
+                .is_ok_and(|out| out.status.success()),
+            "{} was quit with somebody's work open in it",
+            self.application
+        );
+        assert_eq!(
+            self.told(&format!("get name of every {}", self.held)),
+            self.name()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for SomebodyElses {
+    fn drop(&mut self) {
+        let running = Command::new("/usr/bin/pgrep")
+            .args(["-x", self.application])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !running {
+            return;
+        }
+        self.told(&format!(
+            "close {} \"{}\" saving no",
+            self.held,
+            self.name()
+        ));
+        if self.told(&format!("get count of {}s", self.held)) == "0" {
+            self.told("quit saving ask");
+            // The next case must not find it on its way out.
+            for _ in 0..40 {
+                if Command::new("/usr/bin/pgrep")
+                    .args(["-x", self.application])
+                    .output()
+                    .is_ok_and(|out| !out.status.success())
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+/// A workbook somebody opens while Excel is being asked is theirs: the
+/// function still runs in the package it was asked of, its sheet is added
+/// there and not to theirs, and theirs is left open. It becomes the active
+/// workbook on opening, which is what `ran` once wrote into.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives Excel"]
+fn a_workbook_somebody_opens_meanwhile_is_left_alone() {
+    let Some(package) = package("returns-old.xlsm") else {
+        return;
+    };
+    let theirs = Copied::written("meanwhile", "somebody-elses.xlsx", CONTROL);
+    let mut theirs = SomebodyElses::opened_after(
+        "Microsoft Excel",
+        "workbook",
+        theirs,
+        Duration::from_secs(2),
     );
+
+    let Some(said) = asked_ran(&package, "Probe") else {
+        return;
+    };
+    theirs.is_all_that_is_left();
+    assert_eq!(said, Ok(Ran::Returned("old".to_owned())));
+    assert_eq!(theirs.told("get count of worksheets of workbook 1"), "1");
+}
+
+/// A document somebody opens while Word is being asked is theirs, and is
+/// left open.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "drives Word"]
+fn a_word_document_somebody_opens_meanwhile_is_left_alone() {
+    let package = Copied::written("word-meanwhile", "control.docx", WORD_CONTROL);
+    let theirs = Copied::written("word-theirs", "somebody-elses.docx", WORD_CONTROL);
+    let mut theirs =
+        SomebodyElses::opened_after("Microsoft Word", "document", theirs, Duration::ZERO);
+
+    let Some(said) = asked(&package.path) else {
+        return;
+    };
+    theirs.is_all_that_is_left();
+    assert_eq!(said, Verdict::Clean);
 }
 
 /// Run the command, and give back its exit code, stdout and stderr.

@@ -93,3 +93,5 @@ nothing on screen.
   *experienced an error trying to open the file* and suggests checking
   permissions, memory and disk space, so a control open beside it is what
   says the fault is the package's.
+- What the oracle does when somebody opens a package of their own while it is
+  asking, and when two runs ask at once, is ADR-0005.
