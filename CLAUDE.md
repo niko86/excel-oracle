@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for niko86/excel-oracle, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for niko86/office-oracle, through the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

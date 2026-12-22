@@ -19,7 +19,8 @@ Single-context:
 ├── docs/adr/
 │   ├── 0001-the-oracle-hands-excel-the-file-and-reads-the-screen.md
 │   ├── 0002-ran-asks-through-a-cell.md
-│   └── 0003-applescript-looks-and-presses-and-rust-decides.md
+│   ├── 0003-applescript-looks-and-presses-and-rust-decides.md
+│   └── 0004-the-command-reports-and-its-caller-decides-about-a-skip.md
 └── src/
 ```
 

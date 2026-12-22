@@ -1,6 +1,6 @@
 # The only workflow, and it runs on a push to master or a pull request. One
 # job on one platform, because that is all the suite needs: the cases that
-# drive Excel are ignored, and run by hand on a machine with Excel. Both real
+# drive Excel or Word are ignored, and run by hand on a machine with them. Both real
 # backends are compiled on every platform, so this job typechecks and lints
 # the Mac and Windows backends it cannot run, and the Windows backend's own
 # reading of its windows, which is compiled only for Windows, is linted
