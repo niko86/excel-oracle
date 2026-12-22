@@ -46,6 +46,12 @@ cells holding one formula copied have one R1C1 form. A cell holding a
 constant gives the constant, and an empty cell gives nothing.
 _Avoid_: formula (a formula is written in A1 notation, as the package holds it)
 
+**Turn**:
+The hold a question has on the Mac's one Excel or one Word, from before it
+looks whether the application is in use until it has put it away. Another
+question of the same application, in any run, waits for it.
+_Avoid_: lock (the file a turn is kept by), session
+
 **Control**:
 The package known to open clean, which a backend may open first to show that
 the application and the session are working before a verdict on anything else is

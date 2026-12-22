@@ -45,6 +45,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::turn::{self, Turn};
 use crate::{
     Application, Control, Protection, Ran, Reading, Verdict, WILL_NOT_LOAD_SAYS, Where,
     answered_clean, answers_in, load_failure, protections, ran_from, tracing,
@@ -118,30 +119,33 @@ fn open_then<T>(
     if let Some(refusal) = reads_the_screen() {
         return Err(Verdict::Unavailable(refusal));
     }
+    let _turn = turn::kept()
+        .and_then(|directory| Turn::taken(&directory, application, turn::PATIENCE))
+        .map_err(Verdict::Unavailable)?;
     if let Some(refusal) = readied(application) {
         return Err(Verdict::Unavailable(refusal));
     }
-    let verdict = match application {
-        Application::Excel => watched(application, package),
-        Application::Word => after_the_control(application, package),
+    let control = match application {
+        Application::Excel => None,
+        Application::Word => Some(Control::written(application).map_err(|why| {
+            Verdict::Unavailable(format!("the control package could not be written: {why}"))
+        })?),
+    };
+    let control = control.as_ref().map(Control::path);
+    let verdict = match control {
+        None => watched(application, package),
+        Some(control) => after_the_control(application, control, package),
     };
     let answer = answered_clean(verdict, ask);
-    tidied(application);
+    let handed: Vec<&Path> = control.into_iter().chain([package]).collect();
+    tidied(application, &handed);
     answer
 }
 
-/// The verdict on `package`, once the control is open clean beside it. A
+/// The verdict on `package`, once `control` is open clean beside it. A
 /// control that does not open clean leaves no verdict to be had.
-fn after_the_control(application: Application, package: &Path) -> Verdict {
-    let control = match Control::written(application) {
-        Ok(control) => control,
-        Err(why) => {
-            return Verdict::Unavailable(format!(
-                "the control package could not be written: {why}"
-            ));
-        }
-    };
-    match watched(application, control.path()) {
+fn after_the_control(application: Application, control: &Path, package: &Path) -> Verdict {
+    match watched(application, control) {
         Verdict::Clean => watched(application, package),
         other => Verdict::Unavailable(format!(
             "{} did not open the control clean, so nothing it says of another package can be \
@@ -160,18 +164,21 @@ pub(crate) fn protection_by(
     package: &Path,
     cells: &[&str],
 ) -> Result<Vec<Protection>, Verdict> {
-    let asking: String = cells
-        .iter()
-        .map(|cell| {
-            format!(
-                "set r to range \"{cell}\" of worksheet 1 of active workbook\n\
+    let asking = |book: &str| -> String {
+        cells
+            .iter()
+            .map(|cell| {
+                format!(
+                    "set r to range \"{cell}\" of worksheet 1 of {book}\n\
                  set said to said & \"{cell} \" & ((locked of r) as text) & \" \" & \
                  ((formula hidden of r) as text) & linefeed\n"
-            )
-        })
-        .collect();
+                )
+            })
+            .collect()
+    };
     open_then(Application::Excel, at, package, || {
         cleared(&mut Showing(Application::Excel), EVERY)?;
+        let asking = asking(&its_workbook(package)?);
         let said = tell(
             Application::Excel,
             &format!("set said to \"\"\n{asking}return said"),
@@ -196,17 +203,20 @@ pub(crate) fn cells_by(
     reading: Reading,
 ) -> Result<Vec<String>, Verdict> {
     let property = reading.apple_event();
-    let asking: String = cells
-        .iter()
-        .map(|cell| {
-            format!(
-                "set said to said & \"{cell}\" & (character id 9) & \
-                 ({property} of range \"{cell}\" of worksheet 1 of active workbook) & linefeed\n"
-            )
-        })
-        .collect();
+    let asking = |book: &str| -> String {
+        cells
+            .iter()
+            .map(|cell| {
+                format!(
+                    "set said to said & \"{cell}\" & (character id 9) & \
+                 ({property} of range \"{cell}\" of worksheet 1 of {book}) & linefeed\n"
+                )
+            })
+            .collect()
+    };
     open_then(Application::Excel, at, package, || {
         cleared(&mut Showing(Application::Excel), EVERY)?;
+        let asking = asking(&its_workbook(package)?);
         let said = tell(
             Application::Excel,
             &format!("set said to \"\"\n{asking}return said"),
@@ -266,10 +276,11 @@ pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, 
             }
             return Ok(Ran::Failed(load_failure(&why)));
         }
+        let book = its_workbook(package)?;
         let said = tell(
             Application::Excel,
             &format!(
-                "set s to make new worksheet at end of active workbook\n\
+                "set s to make new worksheet at end of {book}\n\
              set r to range \"A1\" of s\n\
              set formula of r to \"={function}()\"\n\
              calculate\n\
@@ -471,21 +482,67 @@ fn opening_in_word(look: &[Window], name: &str) -> Next<Verdict> {
             }
         }
     }
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let titled = |window: &Window| {
-        window
-            .name
-            .strip_prefix(stem)
-            .is_some_and(|after| after.is_empty() || after.starts_with("  -  "))
-    };
-    match !stem.is_empty()
-        && look
-            .iter()
-            .any(|window| !window.is_dialog() && titled(window))
+    match look
+        .iter()
+        .any(|window| !window.is_dialog() && titled(&window.name, name))
     {
         true => Next::Answer(Verdict::Clean),
         false => Next::Wait,
     }
+}
+
+/// `name` as Excel and Word may each show it, for one to be held to another:
+/// Excel shows round brackets for square ones ([`shown`]) and Word keeps
+/// them, and the case of a name on a Mac says nothing.
+fn plain(name: &str) -> String {
+    name.replace('[', "(").replace(']', ")").to_lowercase()
+}
+
+/// Whether a window titled `title` is that of the package `name`: its name
+/// less the extension, and whatever the application says of it after
+/// `  -  `, such as `Repaired` or `Read-Only`.
+fn titled(title: &str, name: &str) -> bool {
+    let (title, name) = (plain(title), plain(name));
+    let stem = name.rsplit_once('.').map_or(&*name, |(stem, _)| stem);
+    !stem.is_empty()
+        && title
+            .strip_prefix(stem)
+            .is_some_and(|after| after.is_empty() || after.starts_with("  -  "))
+}
+
+/// The name of the package at `path`, as the file is called.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether an open package the application calls `open` is one of those it
+/// was `handed`.
+fn is_ours(open: &str, handed: &[&Path]) -> bool {
+    handed
+        .iter()
+        .any(|path| plain(open) == plain(&file_name(path)))
+}
+
+/// What is open that the oracle did not hand over, by name: a package the
+/// application says is `open`, or a window in `look` titled for none of those
+/// it was `handed`. Someone opened it while a question was being asked, and it
+/// is theirs. A dialog is nobody's, and is answered rather than kept.
+fn theirs(look: &[Window], open: &[String], handed: &[&Path]) -> Option<String> {
+    let window = |window: &&Window| {
+        window.subrole == "AXStandardWindow"
+            && !handed
+                .iter()
+                .any(|path| titled(&window.name, &file_name(path)))
+    };
+    open.iter()
+        .find(|name| !is_ours(name, handed))
+        .or_else(|| look.iter().find(window).map(|window| &window.name))
+        .map(|name| match name.as_str() {
+            "" => "a window with no title".to_owned(),
+            name => format!("'{name}'"),
+        })
 }
 
 /// The rule for what follows Word's offer being answered `No`: Word says it
@@ -961,8 +1018,8 @@ fn readied(application: Application) -> Option<String> {
             "{name} is open in front of someone, showing {showing} window(s), and the oracle \
              will not take the screen from them"
         )),
-        Ok(_) => closed_down(application, None),
-        Err(why) if showing == 0 => closed_down(application, Some(why)),
+        Ok(_) => closed_down(application, None, &[]),
+        Err(why) if showing == 0 => closed_down(application, Some(why), &[]),
         Err(why) => Some(format!(
             "{name} is running and will not answer, and is showing {showing} window(s) that \
              someone may be in the middle of: {why}"
@@ -970,19 +1027,39 @@ fn readied(application: Application) -> Option<String> {
     }
 }
 
-/// Take an application that is showing nothing away, so that the launch which
-/// follows starts a fresh one. `wedged` carries why it stopped answering,
+/// Take the application away, so that the launch which follows starts a fresh
+/// one, or say why it was left. `wedged` carries why it stopped answering,
 /// when it had stopped: one past asking is killed rather than asked.
 ///
-/// Nothing is lost either way. One with unsaved work has a window holding it,
-/// and this only ever runs against one with no window at all, or one the
-/// oracle itself launched.
-fn closed_down(application: Application, wedged: Option<String>) -> Option<String> {
+/// One holding anything but what it was `handed` is left as it is, since that
+/// is someone's work ([`theirs`]). It is looked at again before it is killed,
+/// because an application that would not quit may be one asking them whether
+/// to save. For the same reason it is told to quit asking about changes: what
+/// the oracle opened is closed by then, so there is nothing to ask unless
+/// somebody opened something in the moment between.
+fn closed_down(
+    application: Application,
+    wedged: Option<String>,
+    handed: &[&Path],
+) -> Option<String> {
+    let name = application.name();
+    let kept = |open: &[String]| {
+        let look = Showing(application).look().unwrap_or_default();
+        theirs(&look, open, handed).map(|theirs| {
+            format!("{name} was left running, because {theirs} is open in it and the oracle did not open that")
+        })
+    };
     if wedged.is_none() {
-        let _ = tell(application, "quit saving no");
+        if let Some(left) = kept(&open_in(application).unwrap_or_default()) {
+            return Some(left);
+        }
+        let _ = tell(application, "quit saving ask");
         if gone(application) {
             return None;
         }
+    }
+    if let Some(left) = kept(&[]) {
+        return Some(left);
     }
     let _ = Command::new("/usr/bin/pkill")
         .args(["-9", "-x", application.process()])
@@ -990,11 +1067,47 @@ fn closed_down(application: Application, wedged: Option<String>) -> Option<Strin
     if gone(application) {
         return None;
     }
-    let name = application.name();
     Some(match wedged {
         Some(why) => format!("{name} is wedged and would not be killed: {why}"),
         None => format!("{name} would neither quit nor be killed"),
     })
+}
+
+/// What the application calls each package it has open.
+fn open_in(application: Application) -> Result<Vec<String>, String> {
+    let held = application.calls_a_package();
+    let said = tell(
+        application,
+        &format!(
+            "set said to \"\"\nrepeat with n in (get name of every {held})\n\
+             set said to said & n & linefeed\nend repeat\nreturn said"
+        ),
+    )?;
+    Ok(said
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// How AppleScript is told which open package is meant.
+fn named(application: Application, open: &str) -> String {
+    let held = application.calls_a_package();
+    let open = open.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("{held} \"{open}\"")
+}
+
+/// The workbook Excel opened `package` as, for a script to ask. It is named
+/// rather than called the active one, because somebody may have opened
+/// another since, and [`ran_by`] writes into the one it asks. Excel's own name
+/// for it is what is used: `X [v1].xlsx` it calls `X (v1).xlsx`, and does not
+/// know by the first.
+fn its_workbook(package: &Path) -> Result<String, String> {
+    open_in(Application::Excel)?
+        .iter()
+        .find(|open| is_ours(open, &[package]))
+        .map(|open| named(Application::Excel, open))
+        .ok_or_else(|| format!("Excel has no workbook called {} open", file_name(package)))
 }
 
 /// Wait for the application to leave the process table, and say whether it
@@ -1093,10 +1206,7 @@ fn watched(application: Application, package: &Path) -> Verdict {
     if let Err(why) = launched(application, package) {
         return Verdict::Unavailable(why);
     }
-    let name = package
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = file_name(package);
     let stem = shown(&name);
     let mut screen = Showing(application);
     let waited = until(WAIT * 2, EVERY, &mut screen, |look| match application {
@@ -1124,7 +1234,9 @@ fn watched(application: Application, package: &Path) -> Verdict {
     verdict
 }
 
-/// Put the application away, whatever happened. A dialog is answered before
+/// Put the application away, whatever happened, closing the packages it was
+/// `handed` and nothing else: somebody may have opened their own while the
+/// question was asked, and then the application is left to them. A dialog is answered before
 /// the packages are closed, because a modal one stops it acting on anything
 /// it is told, and it is then quit rather than left sitting at no windows,
 /// which is the state the next run must not open into.
@@ -1132,7 +1244,7 @@ fn watched(application: Application, package: &Path) -> Verdict {
 /// Answering one dialog may bring up another, as Word's does when its offer
 /// to recover a package is answered `No`, so the screen is looked at until it
 /// shows none that can be answered.
-fn tidied(application: Application) {
+fn tidied(application: Application, handed: &[&Path]) {
     if !running(application) {
         return;
     }
@@ -1147,11 +1259,15 @@ fn tidied(application: Application) {
         }
         std::thread::sleep(EVERY);
     }
-    let _ = tell(
-        application,
-        &format!("close every {} saving no", application.calls_a_package()),
-    );
-    closed_down(application, None);
+    for open in open_in(application).unwrap_or_default() {
+        if is_ours(&open, handed) {
+            let open = named(application, &open);
+            let _ = tell(application, &format!("close {open} saving no"));
+        }
+    }
+    if let Some(why) = closed_down(application, None, handed) {
+        eprintln!("oracle: {why}");
+    }
 }
 
 /// Ask the application something, with a timeout, so that a modal dialog
@@ -1508,6 +1624,54 @@ mod tests {
             "after No, it is only dismissed"
         );
         assert_eq!(declined(&[words_control()]), Next::Wait);
+    }
+
+    /// What the oracle was handed is told from what somebody opened since, by
+    /// the names Excel and Word were seen to give them: Excel calls
+    /// `Probe [v1].xlsx` `Probe (v1).xlsx`. A dialog is nobody's.
+    #[test]
+    fn what_somebody_else_opened_is_told_from_what_was_handed_over() {
+        let handed = [Path::new("/a/Probe [v1].xlsx"), Path::new("/b/raises.xlsm")];
+        let open = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let ours = [
+            document("Probe (v1)"),
+            document("raises  -  Repaired"),
+            dialog("", &["Microsoft Excel"], &["OK"]),
+        ];
+
+        assert_eq!(
+            theirs(&ours, &open(&["Probe (v1).xlsx", "raises.xlsm"]), &handed),
+            None
+        );
+        assert_eq!(
+            theirs(&ours, &open(&["Probe (v1).xlsx", "by.xlsx"]), &handed),
+            Some("'by.xlsx'".to_owned())
+        );
+        assert_eq!(
+            theirs(&[document("raises more")], &[], &handed),
+            Some("'raises more'".to_owned()),
+            "a name that only begins the same is another's"
+        );
+        assert_eq!(
+            theirs(&[document("")], &[], &handed),
+            Some("a window with no title".to_owned())
+        );
+        assert_eq!(theirs(&[], &[], &[]), None);
+    }
+
+    /// A package's name goes into a script between quotes, so a quote or a
+    /// backslash in it is escaped.
+    #[test]
+    fn a_name_is_quoted_for_the_script_it_goes_into() {
+        assert_eq!(
+            named(Application::Word, r#"a "b" \ c.docx"#),
+            r#"document "a \"b\" \\ c.docx""#
+        );
     }
 
     /// Visual Basic's dialog about a project that will not load is answered

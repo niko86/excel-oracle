@@ -187,18 +187,37 @@ The Mac backend reads the screen, so the terminal that starts the tests needs
 Accessibility permission (System Settings, Privacy & Security,
 Accessibility). Without it every case skips and names the permission.
 
+## Sharing the application
+
+A Mac has one Excel and one Word. Each question waits its turn for the one it
+asks, so two suites can run at once and alternate, and says on stderr whom it
+is waiting for. After five minutes it answers `Unavailable`.
+
+The oracle does not start on an application that has anything open. If you
+open something of your own while it is asking, it closes only its own package,
+leaves yours, and does not quit.
+`docs/adr/0005-a-question-takes-a-turn-and-touches-only-what-it-opened.md`
+says how.
+
 ## Its own tests
 
-`cargo test` runs everything that needs no Office: the reading of what a backend
-printed, and the skip and require policy. CI runs only that, as one Linux job.
-`cargo test -- --ignored` also asks Excel whether the control package opens
-clean, and on the Mac asks Word about its control and about
-`control/needs-repair.docx`, both written by `control/word_packages.py` and
-never saved by Word. `cargo test -- --ignored word` runs Word's cases alone.
-The Windows backend opens the control first, to prove that Excel and
-the session are working. With `EXCEL_ORACLE_PACKAGES` set, it also asks `ran`
-about each package there, and whether a package with macros opens clean. On
-Windows it also asks whether a window the guard does not answer ends Excel.
+`scripts/gate.sh` runs every check that needs no Office, and CI runs the same
+script.
+
+`scripts/oracle.sh` runs the cases that ask the real Excel and Word on this
+Mac, Excel's and Word's side by side, and keeps all they said, traced, in
+`target/oracle/`. `scripts/oracle.sh word` and `scripts/oracle.sh excel` run
+one of them. Excel's are the control package, a workbook somebody opens
+meanwhile, and what `ran` makes of each package in `EXCEL_ORACLE_PACKAGES`,
+which the script looks for in `~/excel-oracle-packages`. Word's are its
+control and `control/needs-repair.docx`, both written by
+`control/word_packages.py` and never saved by Word, and a document somebody
+opens meanwhile.
+
+On Windows the same cases run with `cargo test -- --ignored --test-threads=1`.
+The Windows backend opens the control first, to prove that Excel and the
+session are working, and its cases also ask whether a window the guard does
+not answer ends Excel.
 
 ## Licence
 

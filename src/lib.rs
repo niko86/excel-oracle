@@ -44,6 +44,8 @@ use std::path::{Path, PathBuf};
 // job typechecks the two that it cannot run. Only one is ever called.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod mac;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod turn;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows;
 

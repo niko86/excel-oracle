@@ -33,21 +33,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo fmt --check
-
-      - run: cargo clippy --locked --all-targets -- -D warnings
-
-      # Checked, never linked, so no Windows linker is needed.
-      - run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-
-      - run: cargo test --locked
-
-      # The floor `Cargo.toml` declares, read from there so it is written
-      # once. The tools that depend on this build it on their own floors, so
-      # this one must not creep above theirs unnoticed.
-      - name: The declared rust-version still builds
-        run: |
-          floor=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
-          echo "Cargo.toml declares rust-version = $floor"
-          rustup toolchain install "$floor" --profile minimal --no-self-update
-          cargo "+$floor" check --locked --all-targets
+      # Every check is in the script, so that it is the same one here and on
+      # the machine a change was written on.
+      - run: scripts/gate.sh
