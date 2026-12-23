@@ -63,6 +63,13 @@ One reading of the screen: every window the application is showing, with its tit
 kind, its words and its buttons.
 _Avoid_: snapshot, poll, scrape
 
+**Known dialog**:
+A dialog the oracle has seen an Office application put up on the Mac, and can
+tell from any other. Each has a safe answer: the button that recovers, runs
+and fetches nothing. What the dialog means depends on the stage a question is
+at, and only the stage says so.
+_Avoid_: prompt (one the application shows, known or not), alert, popup
+
 **Watcher**:
 The wait, on the Mac, for a package to open: look after look until one
 settles the verdict or the time runs out.

@@ -129,11 +129,14 @@ pub struct Protection {
     pub hidden: bool,
 }
 
-/// Which text of a cell a question about cells asks Excel for. Each is asked
-/// for the same way and comes back the same way, one line a cell, so the
-/// backends ask for either with one script and [`shown_in`]'s reading.
+/// What a question about cells asks Excel for. Each is asked for the same way
+/// and comes back the same way, one line a cell, so a backend has one script
+/// for them all, and says only what its Excel calls each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reading {
+    /// What [`protection`] answers: whether the cell is locked, a space, and
+    /// whether its formula is hidden.
+    Protection,
     /// What [`shown`] answers: the text Excel displays.
     Shown,
     /// What [`r1c1`] answers: the cell's R1C1 form.
@@ -141,27 +144,10 @@ pub(crate) enum Reading {
 }
 
 impl Reading {
-    /// The range's property that gives it, as the Mac's Apple Events name it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn apple_event(self) -> &'static str {
-        match self {
-            Reading::Shown => "string value",
-            Reading::R1c1 => "formula r1c1",
-        }
-    }
-
-    /// The range's property that gives it, as COM names it on Windows.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) fn com(self) -> &'static str {
-        match self {
-            Reading::Shown => "Text",
-            Reading::R1c1 => "FormulaR1C1",
-        }
-    }
-
     /// What it is, as a message about a line that does not give it says.
     fn what(self) -> &'static str {
         match self {
+            Reading::Protection => "its protection",
             Reading::Shown => "what Excel shows",
             Reading::R1c1 => "its R1C1 form",
         }
@@ -292,7 +278,7 @@ pub fn opened_by(at: &Where, package: &Path) -> Verdict {
 /// A package Excel will not open clean has no answer to give, and comes back
 /// as the verdict it got instead.
 pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Verdict> {
-    backend::protection_by(&Where::installed(), package, cells)
+    told_of(package, cells, Reading::Protection, protections)
 }
 
 /// Ask Excel to open `package` and say, for each of `cells` on its first
@@ -308,7 +294,7 @@ pub fn protection(package: &Path, cells: &[&str]) -> Result<Vec<Protection>, Ver
 /// A package Excel will not open clean has no answer to give, and comes back
 /// as the verdict it got instead.
 pub fn shown(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
-    backend::cells_by(&Where::installed(), package, cells, Reading::Shown)
+    told_of(package, cells, Reading::Shown, shown_in)
 }
 
 /// Ask Excel to open `package` and say, for each of `cells` on its first
@@ -322,7 +308,37 @@ pub fn shown(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
 /// will not open clean has no answer to give, and comes back as the verdict it
 /// got instead.
 pub fn r1c1(package: &Path, cells: &[&str]) -> Result<Vec<String>, Verdict> {
-    backend::cells_by(&Where::installed(), package, cells, Reading::R1c1)
+    told_of(package, cells, Reading::R1c1, |said, cells| {
+        answers_in(said, cells, Reading::R1c1)
+    })
+}
+
+/// Ask Excel for `reading` of each of `cells` of `package`, and have `read`
+/// make an answer of what the backend printed.
+fn told_of<T>(
+    package: &Path,
+    cells: &[&str],
+    reading: Reading,
+    read: impl FnOnce(&str, &[&str]) -> Result<T, String>,
+) -> Result<T, Verdict> {
+    if let Some(cell) = cells.iter().find(|cell| !is_a_cell(cell)) {
+        return Err(Verdict::Unavailable(format!(
+            "'{cell}' is not a cell the oracle can ask about: name one cell, such as A1"
+        )));
+    }
+    let said = backend::cells_by(&Where::installed(), package, cells, reading)?;
+    read(&said, cells).map_err(unanswered)
+}
+
+/// Whether `cell` names one cell in A1 notation: up to three letters and then
+/// a row. It goes into the script that asks Excel as it stands, so nothing
+/// else is let near it.
+fn is_a_cell(cell: &str) -> bool {
+    let row = cell.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    (1..=3).contains(&(cell.len() - row.len()))
+        && (1..=7).contains(&row.len())
+        && !row.starts_with('0')
+        && row.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Ask Excel to open `package`, enable its macros, run `function`, and say
@@ -410,7 +426,7 @@ fn without_question(words: &str) -> Option<&str> {
 /// than answering.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod none {
-    use super::{Application, Protection, Ran, Reading, Verdict, Where};
+    use super::{Application, Ran, Reading, Verdict, Where};
     use std::path::Path;
 
     const NO_BACKEND: &str = "there is no oracle backend for this platform";
@@ -419,20 +435,12 @@ mod none {
         Verdict::Unavailable(NO_BACKEND.to_owned())
     }
 
-    pub(crate) fn protection_by(
-        _at: &Where,
-        _package: &Path,
-        _cells: &[&str],
-    ) -> Result<Vec<Protection>, Verdict> {
-        Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
-    }
-
     pub(crate) fn cells_by(
         _at: &Where,
         _package: &Path,
         _cells: &[&str],
         _reading: Reading,
-    ) -> Result<Vec<String>, Verdict> {
+    ) -> Result<String, Verdict> {
         Err(Verdict::Unavailable(NO_BACKEND.to_owned()))
     }
 
@@ -444,20 +452,23 @@ mod none {
 /// What a question asked of an open workbook comes to, given the verdict on
 /// opening it: `ask`'s answer where Excel opened it clean, and otherwise the
 /// verdict, since a workbook Excel did not open clean has nothing to say. A
-/// question Excel would not answer is no answer, and says so. Both backends
-/// come through here.
+/// question Excel would not answer is no answer, and says so.
 fn answered_clean<T>(
     verdict: Verdict,
     ask: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, Verdict> {
     match verdict {
-        Verdict::Clean => ask().map_err(|why| {
-            Verdict::Unavailable(format!(
-                "Excel opened the package clean and would not answer the question: {why}"
-            ))
-        }),
+        Verdict::Clean => ask().map_err(unanswered),
         other => Err(other),
     }
+}
+
+/// What a question of a package opened clean comes to when it got no answer
+/// that can be read, and why.
+fn unanswered(why: String) -> Verdict {
+    Verdict::Unavailable(format!(
+        "Excel opened the package clean and would not answer the question: {why}"
+    ))
 }
 
 /// What the Windows script's one line about the open means: a word, a space,
@@ -477,31 +488,24 @@ fn read(said: &str) -> Verdict {
 /// What a backend printed about protection, one line a cell, read into one
 /// answer for each of `cells` in the order they were asked about.
 ///
-/// A line is the cell, then `Locked`, then `FormulaHidden`, each `true` or
-/// `false` in either case: AppleScript says `true`, PowerShell `True`. A
-/// cell no line is about, or a line that is not two booleans, is no answer,
-/// and what was said comes back with it.
+/// A line is the cell, a tab, then `Locked` and `FormulaHidden` with a space
+/// between, each `true` or `false` in either case: AppleScript says `true`,
+/// PowerShell `True`. A cell no line is about, or a line that is not two
+/// booleans, is no answer, and what was said comes back with it.
 pub fn protections(said: &str, cells: &[&str]) -> Result<Vec<Protection>, String> {
     let flag = |word: &str| match word.to_ascii_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(format!("'{word}' is not true or false, in: {said}")),
     };
-    cells
+    answers_in(said, cells, Reading::Protection)?
         .iter()
-        .map(|cell| {
-            let line = said
-                .lines()
-                .map(str::trim)
-                .find(|line| line.split(' ').next() == Some(cell))
-                .ok_or_else(|| format!("nothing was said about {cell}, in: {said}"))?;
-            match line.split(' ').collect::<Vec<_>>()[..] {
-                [_, locked, hidden] => Ok(Protection {
-                    locked: flag(locked)?,
-                    hidden: flag(hidden)?,
-                }),
-                _ => Err(format!("'{line}' is not a cell and two answers")),
-            }
+        .map(|answer| match answer.split_once(' ') {
+            Some((locked, hidden)) => Ok(Protection {
+                locked: flag(locked)?,
+                hidden: flag(hidden)?,
+            }),
+            None => Err(format!("'{answer}' is not two answers, in: {said}")),
         })
         .collect()
 }
@@ -516,12 +520,12 @@ pub fn protections(said: &str, cells: &[&str]) -> Result<Vec<Protection>, String
 /// comes back with it. A shown text with a line break in it would read as two
 /// lines, which is why the cells asked about are ones that hold none.
 ///
-/// What a backend prints about R1C1 forms is read the same way.
+/// What a backend prints about R1C1 forms and protection is read the same way.
 pub fn shown_in(said: &str, cells: &[&str]) -> Result<Vec<String>, String> {
     answers_in(said, cells, Reading::Shown)
 }
 
-/// [`shown_in`]'s reading, for either of the texts a [`Reading`] names, so
+/// [`shown_in`]'s reading, for whatever a [`Reading`] names, so
 /// that a line it cannot read says which was asked for.
 pub(crate) fn answers_in(
     said: &str,
@@ -856,6 +860,43 @@ mod tests {
             "Probé",
         ] {
             assert!(!callable(name), "{name}");
+        }
+    }
+
+    /// A cell goes into the script that asks Excel as it stands, so only the
+    /// name of one cell is let through, and anything else is refused before
+    /// any backend is asked.
+    #[test]
+    fn only_the_name_of_one_cell_is_asked_about() {
+        for cell in ["A1", "b2", "XFD1048576"] {
+            assert!(is_a_cell(cell), "{cell}");
+        }
+        for cell in [
+            "",
+            "A",
+            "1",
+            "A0",
+            "A1:B2",
+            "$A$1",
+            "A1\"",
+            "A1'",
+            "A 1",
+            "ABCD1",
+            "A12345678",
+            "É1",
+            "A1B",
+        ] {
+            assert!(!is_a_cell(cell), "{cell}");
+            let refused = |said: Option<Verdict>| {
+                assert!(
+                    matches!(&said, Some(Verdict::Unavailable(why)) if why.contains("name one cell")),
+                    "{cell}: {said:?}"
+                );
+            };
+            let package = Path::new("nowhere.xlsx");
+            refused(shown(package, &["A1", cell]).err());
+            refused(r1c1(package, &[cell]).err());
+            refused(protection(package, &[cell]).err());
         }
     }
 
