@@ -35,4 +35,12 @@ each takes about as long as both would one after the other.
 - Excel shows round brackets for square ones in a workbook's name as well as
   in its title, and does not know the workbook by its name on disk, so the
   oracle asks what is open and uses the name it is given.
+- An application whose windows cannot be read, three looks running, is left
+  running: it may be holding somebody's work, and the oracle cannot say it is
+  not. Until 2026-12-23 a failed look was taken for one that found nothing,
+  and the application could be killed on it.
+- The order of a question is held to on every push, by tests that run it
+  against an application written down (`Office`, in `src/mac/office.rs`). What
+  such an application does is what a real one was seen to do, so the cases
+  that ask the real ones are still what proves it.
 - Windows takes no turns, because COM starts an Excel for each question.

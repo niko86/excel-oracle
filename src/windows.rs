@@ -146,8 +146,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::{
-    Application, Control, Protection, Ran, Reading, Verdict, Where, answered_clean, answers_in,
-    load_failure, protections, ran_from, read, tracing,
+    Application, Control, Ran, Reading, Verdict, Where, load_failure, ran_from, read, tracing,
+    unanswered,
 };
 
 /// How long a window may stay up before the [`Guard`] takes it for one
@@ -184,21 +184,30 @@ const WORD_WINDOW: &str = "OpusApp";
 pub(crate) fn opened_by(application: Application, at: &Where, package: &Path) -> Verdict {
     match said_by(application, at, package, "") {
         Err(verdict) => verdict,
-        Ok((said, _)) => read(said.trim()),
+        Ok(_) => Verdict::Clean,
     }
 }
 
+/// What came of a package that opened clean.
+#[derive(Debug, PartialEq)]
+struct Opened {
+    /// The lines the script added while the package was open, without the
+    /// verdict's.
+    said: String,
+    /// What Visual Basic said about a project it could not load, when the
+    /// [`Guard`] answered that.
+    would_not_load: Option<String>,
+}
+
 /// Run [`asking`]'s script for `application` over its control and
-/// `package`, with `then` run while the package is open, and give back
-/// everything it printed: the verdict's line first, and whatever `then` added
-/// after it. With it comes what Visual Basic said about a project it could
-/// not load, when the [`Guard`] answered that.
+/// `package`, with `then` run while the package is open, and give back what
+/// `then` said. Short of a clean open, the verdict is the answer.
 fn said_by(
     application: Application,
     at: &Where,
     package: &Path,
     then: &str,
-) -> Result<(String, Option<String>), Verdict> {
+) -> Result<Opened, Verdict> {
     let name = application.name();
     // Before the application is troubled at all. A package that cannot be
     // read is a fault in the harness rather than a verdict about a package,
@@ -230,7 +239,25 @@ fn said_by(
     {
         return Err(verdict);
     }
-    Ok((asked.said, asked.guarded.would_not_load))
+    Ok(Opened {
+        said: after_the_verdict(&asked.said)?.to_owned(),
+        would_not_load: asked.guarded.would_not_load,
+    })
+}
+
+/// What the script printed after the verdict's line, where that line says the
+/// package opened clean, and otherwise the verdict.
+///
+/// Only the last line's end is taken off what follows: a cell that shows
+/// nothing is its name and a tab, and a function may return a value that ends
+/// in a space.
+fn after_the_verdict(said: &str) -> Result<&str, Verdict> {
+    let said = said.trim_start();
+    let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
+    match read(verdict.trim()) {
+        Verdict::Clean => Ok(rest.trim_end_matches(['\r', '\n'])),
+        other => Err(other),
+    }
 }
 
 /// What the script's `said` comes to when the package's open threw and
@@ -282,73 +309,56 @@ fn held(_package: &Path) -> bool {
     false
 }
 
-/// [`protection`](crate::protection) on Windows: the same script as [`opened_by`]'s, the control
-/// first, and once the package has opened the ranges asked about through
-/// COM, one line each after the verdict's. A range COM will not answer for
-/// says so on its line, which [`protections`] then refuses by the cell's name.
-pub(crate) fn protection_by(
-    at: &Where,
-    package: &Path,
-    cells: &[&str],
-) -> Result<Vec<Protection>, Verdict> {
-    let listed: Vec<String> = cells.iter().map(|cell| format!("'{cell}'")).collect();
-    let then = format!(
-        r#"
-            $sheet = $opened.Worksheets.Item(1)
-            foreach ($cell in @({listed})) {{
-                try {{
-                    $range = $sheet.Range($cell)
-                    $said += "`n$cell $($range.Locked) $($range.FormulaHidden)"
-                }} catch {{
-                    $said += "`n$cell unanswered $($_.Exception.Message)"
-                }}
-            }}"#,
-        listed = listed.join(", ")
-    );
-    let (said, _) = said_by(Application::Excel, at, package, &then)?;
-    let (verdict, rest) = said.trim().split_once('\n').unwrap_or((said.trim(), ""));
-    answered_clean(read(verdict.trim()), || protections(rest, cells))
+impl Reading {
+    /// What gives it of `$range`, as text, in COM's words.
+    fn asked_of_range(self) -> &'static str {
+        match self {
+            Reading::Protection => r#""$($range.Locked) $($range.FormulaHidden)""#,
+            Reading::Shown => "$range.Text",
+            Reading::R1c1 => "$range.FormulaR1C1",
+        }
+    }
 }
 
-/// [`shown`](crate::shown) and [`r1c1`](crate::r1c1) on Windows: the same
-/// script as [`opened_by`]'s, the control first, and once the package has
-/// opened each range's property that `reading` names, one line each after the
-/// verdict's: `Text`, which is what Excel displays in it, or `FormulaR1C1`,
-/// its R1C1 form. Nothing is told to calculate. A range COM
-/// will not answer for says so on its line with no tab, which
-/// [`answers_in`] then refuses by the cell's name.
+/// The questions about cells on Windows: the same script as [`opened_by`]'s,
+/// the control first, and once the package has opened what `reading` names of
+/// each cell, one line each. Nothing is told to calculate. A range COM will
+/// not answer for says so on its line with no tab, which the reading of the
+/// lines then refuses by the cell's name.
 pub(crate) fn cells_by(
     at: &Where,
     package: &Path,
     cells: &[&str],
     reading: Reading,
-) -> Result<Vec<String>, Verdict> {
-    let listed: Vec<String> = cells.iter().map(|cell| format!("'{cell}'")).collect();
-    let then = format!(
+) -> Result<String, Verdict> {
+    let then = asking_of_cells(cells, reading);
+    said_by(Application::Excel, at, package, &then).map(|opened| opened.said)
+}
+
+/// The PowerShell [`cells_by`] runs while the package is open.
+fn asking_of_cells(cells: &[&str], reading: Reading) -> String {
+    let listed: Vec<String> = cells
+        .iter()
+        .map(|cell| format!("'{}'", single_quoted_text(cell)))
+        .collect();
+    format!(
         r#"
             $sheet = $opened.Worksheets.Item(1)
             foreach ($cell in @({listed})) {{
                 try {{
-                    $said += "`n$cell`t" + $sheet.Range($cell).{property}
+                    $range = $sheet.Range($cell)
+                    $said += "`n$cell`t" + {property}
                 }} catch {{
                     $said += "`n$cell unanswered $($_.Exception.Message)"
                 }}
             }}"#,
         listed = listed.join(", "),
-        property = reading.com()
-    );
-    let (said, _) = said_by(Application::Excel, at, package, &then)?;
-    // Trimmed at the start only: the last cell may show nothing, and its line
-    // is then the cell and a tab, which trimming the end would take for a
-    // line with no tab.
-    let said = said.trim_start();
-    let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
-    answered_clean(read(verdict.trim()), || answers_in(rest, cells, reading))
+        property = reading.asked_of_range()
+    )
 }
 
 /// The script that opens the control and then the package, and prints the one
-/// line [`read`] turns into a verdict — the same line the Mac's watcher
-/// prints, so one parser serves both.
+/// line [`read`] turns into a verdict.
 ///
 /// `then` is more PowerShell, run while the package is open: it may add lines
 /// to `$said` after the verdict's, which is how a question asked of the open
@@ -1013,11 +1023,11 @@ mod screen {
 /// the answer, as on the Mac. The cell would say `#NAME?` in English, a
 /// function Excel cannot find, which is true and says less (#6, #8).
 pub(crate) fn ran_by(at: &Where, package: &Path, function: &str) -> Result<Ran, Verdict> {
-    let (said, would_not_load) = said_by(Application::Excel, at, package, &running(function))?;
+    let opened = said_by(Application::Excel, at, package, &running(function))?;
     if tracing() {
-        eprintln!("oracle: {function} said {said:?}");
+        eprintln!("oracle: {function} said {:?}", opened.said);
     }
-    ran_said(&said, would_not_load.as_deref())
+    ran_said(&opened)
 }
 
 /// The PowerShell [`ran_by`] runs while the package is open: add a sheet,
@@ -1054,26 +1064,68 @@ fn running(function: &str) -> String {
     )
 }
 
-/// What [`ran_by`]'s script printed, read into an answer: the verdict's line
-/// first, and only after a clean open the run's line, which [`ran_from`]
-/// reads as it does the Mac's. Only the line's end is taken off the value,
-/// so a value that ends in a space keeps it.
+/// What running a function in a package opened clean came to, read by
+/// [`ran_from`] as the Mac's is.
 ///
-/// After a clean open, what Visual Basic said about a project it could not
-/// load is the answer in place of the run's line, without the question it
-/// asked, as [`load_failure`] keeps it on the Mac.
-fn ran_said(said: &str, would_not_load: Option<&str>) -> Result<Ran, Verdict> {
-    let said = said.trim_end_matches(['\r', '\n']);
-    let (verdict, rest) = said.split_once('\n').unwrap_or((said, ""));
-    answered_clean(read(verdict.trim()), || match would_not_load {
+/// What Visual Basic said about a project it could not load is the answer in
+/// place of the run's line, without the question it asked, as
+/// [`load_failure`] keeps it on the Mac.
+fn ran_said(opened: &Opened) -> Result<Ran, Verdict> {
+    match &opened.would_not_load {
         Some(words) => Ok(Ran::Failed(load_failure(words))),
-        None => ran_from(rest),
-    })
+        None => ran_from(&opened.said).map_err(unanswered),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `ran` answers when the script printed `said`, and Visual Basic
+    /// said `would_not_load` while it ran.
+    fn ran_after(said: &str, would_not_load: Option<&str>) -> Result<Ran, Verdict> {
+        ran_said(&Opened {
+            said: after_the_verdict(said)?.to_owned(),
+            would_not_load: would_not_load.map(str::to_owned),
+        })
+    }
+
+    /// What follows the verdict's line is given back with only its last line's
+    /// end taken off, so that a last cell that shows nothing keeps the tab that
+    /// says so; short of a clean open there is only the verdict.
+    #[test]
+    fn what_follows_a_clean_open_keeps_a_last_cell_that_shows_nothing() {
+        assert_eq!(
+            after_the_verdict("clean a.xlsx\r\nA1\t 1 \nE1\t\r\n"),
+            Ok("A1\t 1 \nE1\t")
+        );
+        assert_eq!(after_the_verdict("clean a.xlsx\r\n"), Ok(""));
+        assert_eq!(
+            after_the_verdict("unavailable no control\r\nA1\t1\r\n"),
+            Err(Verdict::Unavailable("no control".to_owned()))
+        );
+    }
+
+    /// Each question about cells asks COM for its own property, and prints the
+    /// cell and a tab before it.
+    #[test]
+    fn each_question_about_cells_asks_for_its_own_property() {
+        for (reading, property) in [
+            (Reading::Shown, "$range.Text"),
+            (Reading::R1c1, "$range.FormulaR1C1"),
+            (
+                Reading::Protection,
+                r#""$($range.Locked) $($range.FormulaHidden)""#,
+            ),
+        ] {
+            let script = asking_of_cells(&["A1", "B2"], reading);
+            assert!(script.contains("@('A1', 'B2')"), "{script}");
+            assert!(
+                script.contains(&format!("\"`n$cell`t\" + {property}\n")),
+                "{script}"
+            );
+        }
+    }
 
     /// What the script printed is the verdict's line and then the run's, and
     /// a package Excel opened clean answers what its function did: the value
@@ -1081,16 +1133,16 @@ mod tests {
     #[test]
     fn a_clean_open_answers_what_the_function_did() {
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nreturned old\r\n", None),
+            ran_after("clean returns-old.xlsm\nreturned old\r\n", None),
             Ok(Ran::Returned("old".to_owned()))
         );
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nreturned two words \r\n", None),
+            ran_after("clean returns-old.xlsm\nreturned two words \r\n", None),
             Ok(Ran::Returned("two words ".to_owned())),
             "only the line's end is taken off the value"
         );
         assert_eq!(
-            ran_said("clean returns-old.xlsm\nfailed #NAME?\r\n", None),
+            ran_after("clean returns-old.xlsm\nfailed #NAME?\r\n", None),
             Ok(Ran::Failed("#NAME?".to_owned()))
         );
     }
@@ -1100,7 +1152,7 @@ mod tests {
     #[test]
     fn a_package_that_needed_repair_answers_repair() {
         assert_eq!(
-            ran_said("repair Excel cannot open the file\r\n", None),
+            ran_after("repair Excel cannot open the file\r\n", None),
             Err(Verdict::Repair(None))
         );
     }
@@ -1119,7 +1171,7 @@ mod tests {
             ),
             ("Exception calling Open\r\n", "Exception calling Open"),
         ] {
-            let Err(Verdict::Unavailable(why)) = ran_said(said, None) else {
+            let Err(Verdict::Unavailable(why)) = ran_after(said, None) else {
                 panic!("{said:?} is not an answer")
             };
             assert!(why.contains(quoted), "{why}");
@@ -1132,7 +1184,7 @@ mod tests {
     #[test]
     fn a_project_that_would_not_load_answers_what_visual_basic_said() {
         assert_eq!(
-            ran_said(
+            ran_after(
                 "clean fails-to-load.xlsm\nfailed #NAME?\r\n",
                 Some(WILL_NOT_LOAD_WORDS)
             ),
@@ -1141,7 +1193,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            ran_said(
+            ran_after(
                 "clean fails-to-load.xlsm\nfailed #NOM?\r\n",
                 Some(WILL_NOT_LOAD_FRENCH)
             ),
@@ -1150,7 +1202,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            ran_said(
+            ran_after(
                 "repair Excel cannot open the file\r\n",
                 Some(WILL_NOT_LOAD_WORDS)
             ),

@@ -12,8 +12,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use office_oracle::{
-    Application, CONTROL, Protection, Ran, TRACE, Verdict, WORD_CONTROL, Where, asked, asked_r1c1,
-    asked_ran, asked_shown, decided, opened_by, protections, requires, shown_in,
+    Application, CONTROL, Protection, Ran, TRACE, Verdict, WORD_CONTROL, Where, asked,
+    asked_protection, asked_r1c1, asked_ran, asked_shown, decided, opened_by, protections,
+    requires, shown_in,
 };
 
 /// A copy of the control in a directory of the test's own, removed when the
@@ -101,15 +102,15 @@ fn only_require_requires_an_oracle() {
     );
 }
 
-/// What a backend prints about protection is one line a cell, the cell and
-/// then whether it is locked and whether its formula is hidden. The Mac says
+/// What a backend prints about protection is one line a cell, the cell, a
+/// tab, and then whether it is locked and whether its formula is hidden. The Mac says
 /// `true` and Windows says `True`, and both are the same answer. The cells
 /// come back in the order they were asked about, whatever order the lines
 /// are in, and a cell the backend said nothing about is no answer rather than
 /// a guess.
 #[test]
 fn a_backends_lines_about_protection_are_read_one_cell_each_in_the_order_asked() {
-    let read = protections("B1 True False\nA1 false true\n", &["A1", "B1"]);
+    let read = protections("B1\tTrue False\r\nA1\tfalse true\n", &["A1", "B1"]);
 
     assert_eq!(
         read,
@@ -124,12 +125,12 @@ fn a_backends_lines_about_protection_are_read_one_cell_each_in_the_order_asked()
             },
         ])
     );
-    let silent = protections("A1 false true\n", &["A1", "C1"]);
+    let silent = protections("A1\tfalse true\n", &["A1", "C1"]);
     assert!(
         silent.is_err_and(|why| why.contains("C1")),
         "a cell left out is named"
     );
-    let garbled = protections("A1 maybe true\n", &["A1"]);
+    let garbled = protections("A1\tmaybe true\n", &["A1"]);
     assert!(
         garbled.is_err_and(|why| why.contains("maybe")),
         "what it said is shown"
@@ -226,6 +227,82 @@ fn the_control_opens_clean() {
 
     if let Some(said) = asked(&package.path) {
         assert_eq!(said, Verdict::Clean, "the control must open clean");
+    }
+}
+
+/// The control with a formula written into `F1` by xlsplice 0.1.12 that names
+/// a sheet it does not hold, `Elsewhere!A1`, which Excel takes for a link to
+/// another workbook.
+const LINKS: &[u8] = include_bytes!("../control/links.xlsx");
+
+/// A package with links is asked every kind of question. Excel for Mac puts a
+/// prompt over it, and while that was left standing `ran` had no answer
+/// (2026-12-23). It has no macros, so the function is one Excel cannot find,
+/// and only that it failed is the same in every language (#16).
+#[test]
+#[ignore = "drives Excel"]
+fn a_package_with_links_is_asked_what_any_other_is() {
+    let package = Copied::written("links", "links.xlsx", LINKS);
+
+    if let Some(said) = asked(&package.path) {
+        assert_eq!(said, Verdict::Clean);
+    }
+    if let Some(said) = asked_shown(&package.path, &["A1", "B1"]) {
+        assert_eq!(said, Ok(vec!["1".to_owned(), "hello".to_owned()]));
+    }
+    if let Some(said) = asked_ran(&package.path, "Probe") {
+        assert!(matches!(said, Ok(Ran::Failed(_))), "{said:?}");
+    }
+}
+
+/// A package may be named for a repair and need none. Its window's title
+/// holds the word Excel adds to one it did repair, and the answer was repair
+/// for it until 2026-12-23.
+#[test]
+#[ignore = "drives Excel"]
+fn a_clean_package_named_for_a_repair_opens_clean() {
+    let package = Copied::written("named", "x-repaired.xlsx", CONTROL);
+
+    if let Some(said) = asked(&package.path) {
+        assert_eq!(said, Verdict::Clean);
+    }
+}
+
+/// A package that may not be written is titled with its extension and
+/// `Read-Only`, and is still the package.
+#[test]
+#[ignore = "drives Excel"]
+fn a_read_only_package_opens_clean() {
+    let package = Copied::written("locked", "locked.xlsx", CONTROL);
+    let mut locked = std::fs::metadata(&package.path)
+        .expect("the package is there")
+        .permissions();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&package.path, locked.clone()).expect("the package is locked");
+
+    let said = asked(&package.path);
+    // Windows will not delete a read-only file.
+    #[allow(clippy::permissions_set_readonly_false)]
+    locked.set_readonly(false);
+    std::fs::set_permissions(&package.path, locked).expect("the package is unlocked");
+    if let Some(said) = said {
+        assert_eq!(said, Verdict::Clean);
+    }
+}
+
+/// A cell of the control is as Excel makes every cell: locked once its sheet
+/// is protected, with its formula in view.
+#[test]
+#[ignore = "drives Excel"]
+fn the_controls_cells_are_locked_and_hide_nothing() {
+    let package = Copied::control("protection");
+
+    if let Some(said) = asked_protection(&package.path, &["A1", "E1"]) {
+        let ordinary = Protection {
+            locked: true,
+            hidden: false,
+        };
+        assert_eq!(said, Ok(vec![ordinary, ordinary]));
     }
 }
 
@@ -745,7 +822,7 @@ fn a_word_package_with_its_elements_out_of_order_needs_repair() {
 }
 
 /// A package somebody opens for themselves while a question is being asked:
-/// `application` is handed it `after` it starts, and it is closed when this
+/// `application` is handed it once it has started and `ready` returns, and it is closed when this
 /// is dropped, with the application if nothing else is open.
 #[cfg(target_os = "macos")]
 struct SomebodyElses {
@@ -761,7 +838,7 @@ impl SomebodyElses {
         application: &'static str,
         held: &'static str,
         package: Copied,
-        after: Duration,
+        ready: fn(),
     ) -> Self {
         let path = package.path.clone();
         let opening = std::thread::spawn(move || {
@@ -775,7 +852,7 @@ impl SomebodyElses {
             while !running() && since.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            std::thread::sleep(after);
+            ready();
             let _ = Command::new("/usr/bin/open")
                 .args(["-g", "-a", application])
                 .arg(path)
@@ -861,6 +938,33 @@ impl Drop for SomebodyElses {
     }
 }
 
+/// Wait for Excel's dialog about macros to come up and be answered. Excel for
+/// Mac 16.118 drops a workbook it is handed while that is up, and never opens
+/// it: seen on 2026-12-23, when this case waited two seconds instead and handed
+/// over a workbook that then was not there to be left alone.
+#[cfg(target_os = "macos")]
+fn the_macros_dialog_has_come_and_gone() {
+    let is_up = || {
+        let asked = Command::new("/usr/bin/osascript")
+            .args(["-e", "tell application \"System Events\""])
+            .args(["-e", "tell process \"Microsoft Excel\""])
+            .args([
+                "-e",
+                "exists (first window whose name of buttons contains \"Enable Macros\")",
+            ])
+            .args(["-e", "end tell", "-e", "end tell"])
+            .output()
+            .expect("osascript runs");
+        String::from_utf8_lossy(&asked.stdout).trim() == "true"
+    };
+    let since = Instant::now();
+    for up in [true, false] {
+        while is_up() != up && since.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// A workbook somebody opens while Excel is being asked is theirs: the
 /// function still runs in the package it was asked of, its sheet is added
 /// there and not to theirs, and theirs is left open. It becomes the active
@@ -877,7 +981,7 @@ fn a_workbook_somebody_opens_meanwhile_is_left_alone() {
         "Microsoft Excel",
         "workbook",
         theirs,
-        Duration::from_secs(2),
+        the_macros_dialog_has_come_and_gone,
     );
 
     let Some(said) = asked_ran(&package, "Probe") else {
@@ -896,8 +1000,7 @@ fn a_workbook_somebody_opens_meanwhile_is_left_alone() {
 fn a_word_document_somebody_opens_meanwhile_is_left_alone() {
     let package = Copied::written("word-meanwhile", "control.docx", WORD_CONTROL);
     let theirs = Copied::written("word-theirs", "somebody-elses.docx", WORD_CONTROL);
-    let mut theirs =
-        SomebodyElses::opened_after("Microsoft Word", "document", theirs, Duration::ZERO);
+    let mut theirs = SomebodyElses::opened_after("Microsoft Word", "document", theirs, || ());
 
     let Some(said) = asked(&package.path) else {
         return;

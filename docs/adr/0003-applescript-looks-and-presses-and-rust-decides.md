@@ -21,8 +21,12 @@ it puts half of each rule back in a script.
 
 ## Consequences
 
-- A new dialog is handled by a new arm in a rule and a test that writes the
-  dialog down, never by a new check in a script. A script that tests what a
+- A new dialog is handled by an entry in the one table of known dialogs
+  (`src/mac/dialogs.rs`), an arm in a rule where it means something of its
+  own, and a test that writes the dialog down, never by a new check in a
+  script. The table came on 2026-12-23. Until then each rule described the
+  dialogs it knew, and the prompt about links was taught to one rule of the
+  three that met it. A script that tests what a
   window says is the thing this decision rules out.
 - A look costs about three tenths of a second of a real Excel, because each
   question System Events answers is an Apple Event. The texts of a window are

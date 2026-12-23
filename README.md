@@ -132,11 +132,14 @@ nothing. A package Excel will not open clean answers its `Verdict`.
 Mac reads each range's `formula r1c1` over an Apple Event, and Windows reads
 its `FormulaR1C1` through COM.
 
-On the Mac, before `protection`, `shown` or `r1c1` asks anything, two
-dialogs that may stand over a package opened clean are answered: the prompt
-about links to other workbooks, *Don't Update*, so the package's own values
-are kept and nothing is fetched, and the macros dialog, *Disable Macros*.
-While either is up Excel answers no question about a range. Windows opens
+Each cell is named on its own, such as `A1`. A range, or anything else, is
+`Unavailable` before Excel is asked, as it is for `protection` and `shown`.
+
+On the Mac two dialogs may stand over a package opened clean, and while either
+is up Excel answers no question about a range. The prompt about links to other
+workbooks is answered *Don't Update*, so the package's own values are kept and
+nothing is fetched. The macros dialog is answered *Disable Macros*, except by
+`ran`, which needs them. Windows opens
 with `AskToUpdateLinks` off, so the prompt about links never comes up there.
 
 Its case opens `control/formulas.xlsx`, which is the control with formulas
@@ -147,6 +150,14 @@ form differ:
 cp control/control.xlsx control/formulas.xlsx
 xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!F1:F3' 'A1*2'
 xlsplice set --type formula -- control/formulas.xlsx 'Sheet1!G1' 'SUM($A$1:A2)'
+```
+
+`control/links.xlsx`, for the case about links, is the control with a formula
+naming a sheet it does not hold, written by xlsplice 0.1.12:
+
+```
+cp control/control.xlsx control/links.xlsx
+xlsplice set --type formula -- control/links.xlsx 'Sheet1!F1' 'Elsewhere!A1'
 ```
 
 ## The variables
@@ -189,7 +200,8 @@ is waiting for. After five minutes it answers `Unavailable`.
 
 The oracle does not start on an application that has anything open. If you
 open something of your own while it is asking, it closes only its own package,
-leaves yours, and does not quit.
+leaves yours, and does not quit. Nor does it quit an application whose windows
+it cannot read, since that may be holding your work.
 `docs/adr/0005-a-question-takes-a-turn-and-touches-only-what-it-opened.md`
 says how.
 
